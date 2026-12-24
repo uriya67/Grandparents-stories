@@ -36,6 +36,9 @@ function AppContent() {
     isSetupComplete(loadFamilySetup()) ? 'talk' : 'setup'
   );
 
+  // While a conversation is live, the navigation is hidden: leaving the screen ends it.
+  const [isTalking, setIsTalking] = useState(false);
+
   // Sync accessibility prefs (contrast & talk font size) to document root
   useEffect(() => {
     const root = document.documentElement;
@@ -115,41 +118,43 @@ function AppContent() {
       className="min-h-screen flex flex-col"
       style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
     >
-      {/* Clean single-row RTL navigation bar */}
-      <header
-        className="sticky top-0 z-20 border-b"
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-hairline)',
-        }}
-      >
-        <div className="max-w-5xl mx-auto px-4 md:px-6 h-16 flex items-center justify-between gap-4 md:gap-8">
-          <div className="font-display text-lg md:text-xl font-bold whitespace-nowrap shrink-0">
-            סיפורי סבא וסבתא (בטא)
-          </div>
+      {/* Navigation wraps to its own row on phones so no tab is cut off */}
+      {!isTalking && (
+        <header
+          className="sticky top-0 z-20 border-b"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-hairline)',
+          }}
+        >
+          <div className="max-w-5xl mx-auto px-4 md:px-6 py-2 flex flex-wrap items-center justify-between gap-x-8">
+            <div className="font-display text-lg md:text-xl font-bold whitespace-nowrap shrink-0">
+              סיפורי סבא וסבתא (בטא)
+            </div>
 
-          <nav aria-label="ניווט ראשי" className="flex items-center gap-1 sm:gap-5 overflow-x-auto">
-            {TABS.map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className="px-2 sm:px-1 py-2 text-sm sm:text-base font-semibold whitespace-nowrap shrink-0 cursor-pointer border-b-2 transition-colors"
-                  style={{
-                    borderColor: active ? 'var(--accent-primary)' : 'transparent',
-                    color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
-                  }}
-                  aria-current={active ? 'page' : undefined}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-      </header>
+            <nav aria-label="ניווט ראשי" className="flex items-center gap-1 sm:gap-5">
+              {TABS.map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className="min-h-11 px-2 py-2 text-base font-semibold whitespace-nowrap shrink-0 cursor-pointer border-b-2 transition-colors"
+                    style={{
+                      borderColor: active ? 'var(--accent-primary)' : 'transparent',
+                      color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                    }}
+                    aria-current={active ? 'page' : undefined}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        </header>
+      )}
 
       <div className="flex-1">
         {activeTab === 'setup' && (
@@ -163,6 +168,7 @@ function AppContent() {
             onPrefsChange={setPrefs}
             onSessionUpdate={handleSessionUpdate}
             onSessionCompleted={handleSessionCompleted}
+            onLiveChange={setIsTalking}
           />
         )}
         {activeTab === 'sessions' && (

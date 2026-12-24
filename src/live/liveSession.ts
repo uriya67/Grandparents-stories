@@ -2,6 +2,7 @@ import { DEFAULT_LANGUAGE, DEFAULT_VOICE_NAME } from '../config';
 import { buildSystemInstruction } from '../promptTemplate';
 import { saveAudioBlob, upsertSession } from '../storage';
 import type { FamilySetup, StorySession, TranscriptTurn } from '../types';
+import { markLastPartPrivate } from './privacy';
 import {
   computeRms,
   downsampleFloat32,
@@ -408,6 +409,8 @@ export class StoryLiveController {
       };
 
       ws.onclose = (event) => {
+        // A replaced connection can finish closing after its successor is already live.
+        if (settled && this.ws !== ws) return;
         this.wsReady = false;
         const reason = event?.reason || `code ${event?.code ?? 'unknown'}`;
         if (!settled) {
@@ -575,37 +578,8 @@ export class StoryLiveController {
         }
       } else if (name === 'mark_private') {
         const reason = String(safeArgs.reason ?? '').trim() || 'Requested by grandparent';
-        const turns = this.session.transcript.slice();
-        let markedCount = 0;
-
-        for (let i = turns.length - 1; i >= 0; i--) {
-          if (turns[i].speakerRole === 'interviewer') {
-            break;
-          }
-          if (turns[i].speakerRole === 'grandparent' && !turns[i].isPrivate) {
-            turns[i] = { ...turns[i], isPrivate: true, privateReason: reason };
-            markedCount += 1;
-          }
-        }
-
-        if (markedCount === 0) {
-          let skippedInterviewer = false;
-          for (let i = turns.length - 1; i >= 0; i--) {
-            if (turns[i].speakerRole === 'interviewer') {
-              if (!skippedInterviewer) {
-                skippedInterviewer = true;
-                continue;
-              }
-              break;
-            }
-            if (turns[i].speakerRole === 'grandparent' && !turns[i].isPrivate) {
-              turns[i] = { ...turns[i], isPrivate: true, privateReason: reason };
-              markedCount += 1;
-            }
-          }
-        }
-
-        this.session = { ...this.session, transcript: turns };
+        const { session, markedCount } = markLastPartPrivate(this.session, reason);
+        this.session = session;
         this.persistSession();
         responsePayload = { ok: true, marked_count: markedCount };
       } else if (name === 'flag_gap') {
@@ -640,7 +614,8 @@ export class StoryLiveController {
         ? 'Interviewer'
         : this.session.grandparentPreferredName || 'Grandparent';
 
-    if (last && last.speakerRole === speakerRole && !last.isPrivate) {
+    // Transcription can lag behind the private request, so late words join the same turn.
+    if (last && last.speakerRole === speakerRole) {
       const merged: TranscriptTurn = {
         ...last,
         text: mergeTranscriptFragment(last.text, text),

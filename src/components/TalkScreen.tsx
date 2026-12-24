@@ -19,6 +19,8 @@ interface TalkScreenProps {
   onPrefsChange: (next: AccessibilityPrefs) => void;
   onSessionUpdate: (session: StorySession) => void;
   onSessionCompleted: (session: StorySession) => void;
+  /** True from the start press until the conversation is over. */
+  onLiveChange: (live: boolean) => void;
 }
 
 const TEXT_SIZE_OPTIONS: { id: TextSizeLevel; label: string }[] = [
@@ -34,10 +36,17 @@ export function TalkScreen({
   onPrefsChange,
   onSessionUpdate,
   onSessionCompleted,
+  onLiveChange,
 }: TalkScreenProps) {
   const [phase, setPhase] = useState<TalkPhase>('ready');
   const [imageFailed, setImageFailed] = useState(false);
   const controllerRef = useRef<StoryLiveController | null>(null);
+
+  const live = phase === 'connecting' || phase === 'talking';
+  useEffect(() => {
+    onLiveChange(live);
+    return () => onLiveChange(false);
+  }, [live, onLiveChange]);
 
   const isFemale = setup.genderForm === 'female';
   const name = setup.preferredName.trim() || (isFemale ? 'סבתא' : 'סבא');
