@@ -3,7 +3,8 @@
 
 create table public.families (
   id uuid primary key default gen_random_uuid(),
-  owner_user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  -- One family per account for now. Two devices signing in at once must not create two.
+  owner_user_id uuid not null unique default auth.uid() references auth.users (id) on delete cascade,
   setup jsonb not null default '{}'::jsonb,
   consent_at timestamptz,
   consent_version text,
@@ -11,7 +12,6 @@ create table public.families (
   updated_at timestamptz not null default now(),
   constraint consent_is_complete check ((consent_at is null) = (consent_version is null))
 );
-create index families_owner_idx on public.families (owner_user_id);
 
 create table public.sessions (
   -- The app creates the id before it is online, so saving twice never makes a duplicate.
@@ -74,7 +74,7 @@ create policy "Owner manages the family's transcripts" on public.transcript_turn
     join public.families f on f.id = s.family_id
     where f.owner_user_id = (select auth.uid())));
 
--- Recordings are private files at <user id>/<session id>.webm. Saving over an earlier
+-- Recordings are private files at <user id>/<session id>.<webm or m4a>. Saving over an earlier
 -- snapshot of the same recording needs insert, select and update.
 insert into storage.buckets (id, name, public) values ('recordings', 'recordings', false);
 

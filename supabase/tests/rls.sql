@@ -8,6 +8,9 @@ create function pg_temp.denied(q text) returns boolean language plpgsql
 set role authenticated;
 set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
 insert into families (id) values ('00000000-0000-0000-0000-0000000000fa');
+insert into families (owner_user_id, setup) values (auth.uid(), '{"notes":"x"}')
+  on conflict (owner_user_id) do update set setup = excluded.setup;
+select pg_temp.expect((select count(*) from families) = 1, 'saving the family again updates it');
 insert into sessions (id, family_id, started_at) values ('session_aaa', '00000000-0000-0000-0000-0000000000fa', now());
 insert into transcript_turns values ('session_aaa', 0, 'grandparent', 'סיפור', '12:00:00');
 insert into transcript_turns values ('session_aaa', 0, 'grandparent', 'סיפור ארוך', '12:00:00')

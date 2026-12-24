@@ -1,16 +1,10 @@
-import { Mic, Square, BookOpen } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { HERO_IMAGE_PATH } from '../config';
-import type { StoryLiveController } from '../live/liveSession';
-import type {
-  AccessibilityPrefs,
-  ContrastMode,
-  FamilySetup,
-  StorySession,
-  TextSizeLevel,
-} from '../types';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { StoryLiveController, VoiceState } from '../live/liveSession';
+import type { AccessibilityPrefs, FamilySetup, StorySession, TextSizeLevel } from '../types';
+import { BookBlock, toldSessions } from './BookBlock';
+import { VoiceThread } from './VoiceThread';
 
-type TalkPhase = 'ready' | 'connecting' | 'talking' | 'ended' | 'error';
+type TalkPhase = 'ready' | 'connecting' | 'talking' | 'ended' | 'error' | 'no-microphone';
 
 interface TalkScreenProps {
   setup: FamilySetup;
@@ -19,15 +13,47 @@ interface TalkScreenProps {
   onPrefsChange: (next: AccessibilityPrefs) => void;
   onSessionUpdate: (session: StorySession) => void;
   onSessionCompleted: (session: StorySession) => void;
+  onSessionDiscarded: (sessionId: string) => void;
   /** True from the start press until the conversation is over. */
   onLiveChange: (live: boolean) => void;
 }
 
-const TEXT_SIZE_OPTIONS: { id: TextSizeLevel; label: string }[] = [
-  { id: 'normal', label: 'רגיל' },
-  { id: 'large', label: 'גדול' },
-  { id: 'xlarge', label: 'גדול מאוד' },
+const TEXT_SIZES: { id: TextSizeLevel; label: string; px: number }[] = [
+  { id: 'normal', label: 'כתב רגיל', px: 24 },
+  { id: 'large', label: 'כתב גדול', px: 30 },
+  { id: 'xlarge', label: 'כתב גדול מאוד', px: 38 },
 ];
+
+/** Keeps "speaking" on through the short breaks between sentences, so the words don't flicker. */
+const PHASE_HOLD_MS = 700;
+
+function countLabel(n: number): string {
+  if (n === 0) return 'השיחה הראשונה תפתח את הספר';
+  if (n === 1) return 'שיחה אחת כבר בספר';
+  if (n === 2) return 'שתי שיחות כבר בספר';
+  return `${n} שיחות כבר בספר`;
+}
+
+function MainButton({
+  onClick,
+  disabled,
+  children,
+}: {
+  onClick: () => void;
+  disabled?: boolean;
+  children: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="min-h-24 w-full rounded-2xl bg-thread px-6 py-5 text-[length:calc(var(--talk)*1.25)] leading-tight font-bold text-on-thread transition-colors hover:bg-thread-press active:bg-thread-press"
+    >
+      {children}
+    </button>
+  );
+}
 
 export function TalkScreen({
   setup,
@@ -36,10 +62,13 @@ export function TalkScreen({
   onPrefsChange,
   onSessionUpdate,
   onSessionCompleted,
+  onSessionDiscarded,
   onLiveChange,
 }: TalkScreenProps) {
   const [phase, setPhase] = useState<TalkPhase>('ready');
-  const [imageFailed, setImageFailed] = useState(false);
+  const [voice, setVoice] = useState<VoiceState['phase']>('listening');
+  const [micAllowed, setMicAllowed] = useState(false);
+  const [endedId, setEndedId] = useState<string | undefined>();
   const controllerRef = useRef<StoryLiveController | null>(null);
 
   const live = phase === 'connecting' || phase === 'talking';
@@ -50,35 +79,60 @@ export function TalkScreen({
 
   const isFemale = setup.genderForm === 'female';
   const name = setup.preferredName.trim() || (isFemale ? 'סבתא' : 'סבא');
+  const told = toldSessions(sessions);
 
-  // Stop any live session cleanly if the user switches away or closes tab
+  // Stop any live session cleanly if the user switches away or closes the tab
   useEffect(() => {
     return () => {
-      if (controllerRef.current) {
-        void controllerRef.current.stopManual();
-        controllerRef.current = null;
-      }
+      void controllerRef.current?.stopManual();
+      controllerRef.current = null;
     };
   }, []);
+
+  // The explanation about the microphone is only useful until permission was given
+  useEffect(() => {
+    void navigator.permissions
+      ?.query({ name: 'microphone' as PermissionName })
+      .then((p) => setMicAllowed(p.state === 'granted'))
+      .catch(() => undefined);
+  }, [phase]);
+
+  useEffect(() => {
+    if (phase !== 'talking') return;
+    let since = 0;
+    const timer = window.setInterval(() => {
+      const now = controllerRef.current?.getVoiceState().phase;
+      if (!now) return;
+      if (now !== 'listening') {
+        since = Date.now();
+        setVoice(now);
+      } else if (Date.now() - since > PHASE_HOLD_MS) {
+        setVoice('listening');
+      }
+    }, 150);
+    return () => window.clearInterval(timer);
+  }, [phase]);
+
+  const readVoice = useCallback(() => controllerRef.current?.getVoiceState() ?? null, []);
 
   const handleStart = async () => {
     setPhase('connecting');
     try {
-      // Lazy-load Gemini Live & audio module ONLY when the user presses Start talking
+      // The voice code loads only when the conversation starts
       const { StoryLiveController: ControllerClass } = await import('../live/liveSession');
       const controller = new ControllerClass(setup, sessions, {
         onSessionUpdate,
+        onSessionDiscarded,
         onSessionEnded: (completed) => {
           controllerRef.current = null;
+          setEndedId(completed.id);
           onSessionCompleted(completed);
           setPhase('ended');
         },
         onFatalError: (partialSession, technicalMessage) => {
           console.error('[SabaSavtaStories] Fatal session error:', technicalMessage);
           controllerRef.current = null;
-          if (partialSession) {
-            onSessionCompleted(partialSession);
-          }
+          if (partialSession) onSessionCompleted(partialSession);
           setPhase('error');
         },
       });
@@ -88,244 +142,142 @@ export function TalkScreen({
     } catch (err) {
       console.error('[SabaSavtaStories] Failed to start session:', err);
       controllerRef.current = null;
-      setPhase('error');
+      const errorName = err instanceof DOMException ? err.name : '';
+      setPhase(
+        errorName === 'NotAllowedError' || errorName === 'NotFoundError' ? 'no-microphone' : 'error'
+      );
     }
   };
 
   const handleFinish = async () => {
-    const controller = controllerRef.current;
-    if (!controller) {
-      setPhase('ended');
-      return;
-    }
-    await controller.stopManual();
+    if (controllerRef.current) await controllerRef.current.stopManual();
+    else setPhase('ended');
   };
 
-  const toggleContrast = () => {
-    const next: ContrastMode = prefs.contrast === 'high' ? 'warm' : 'high';
-    onPrefsChange({ ...prefs, contrast: next });
-  };
-
-  // After the session ends: show a warm "Thank you, see you next time" screen and nothing else.
   if (phase === 'ended') {
+    const added = told.some((s) => s.id === endedId);
     return (
-      <main className="min-h-[calc(100vh-80px)] flex items-center justify-center px-6 py-16">
-        <div className="max-w-2xl w-full text-center space-y-6">
-          <h1 className="text-4xl md:text-5xl font-bold talk-prose leading-tight">
-            תודה רבה, נתראה בפעם הבאה
+      <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center gap-10 px-6 pb-16">
+        <BookBlock sessions={sessions} newestId={endedId} className="w-full max-w-md" />
+        <div className="space-y-4">
+          <h1 className="font-cover text-[length:calc(var(--talk)*1.9)]">
+            תודה רבה, {name}
           </h1>
-          <p className="talk-prose" style={{ color: 'var(--text-secondary)' }}>
-            היה נעים מאוד להקשיב לך היום, {name}.
+          <p className="text-talk text-on-cloth-soft">
+            {added ? 'השיחה של היום נוספה לספר. ' : ''}
+            נתראה בפעם הבאה.
           </p>
         </div>
       </main>
     );
   }
 
-  // While talking: ONLY a soft listening animation and one large "Finish for today" button.
   if (phase === 'talking') {
+    const words = {
+      listening: 'אפשר לדבר, מקשיבים לך',
+      speaking: 'עכשיו המראיין מדבר',
+      reconnecting: 'רגע אחד, כבר ממשיכים',
+    }[voice];
     return (
-      <main className="min-h-[calc(100vh-80px)] flex flex-col items-center justify-between px-6 py-12 md:py-16">
-        <div className="flex-1 flex flex-col items-center justify-center text-center gap-10">
-          <div className="relative flex items-center justify-center w-52 h-52" aria-hidden="true">
-            <div
-              className="absolute inset-0 rounded-full animate-listen-outer"
-              style={{ backgroundColor: 'var(--accent-soft)' }}
-            />
-            <div
-              className="absolute inset-5 rounded-full animate-listen-mid"
-              style={{ backgroundColor: 'var(--accent-soft)' }}
-            />
-            <div
-              className="relative w-28 h-28 rounded-full flex items-center justify-center animate-listen-core"
-              style={{ backgroundColor: 'var(--accent-primary)' }}
-            >
-              <Mic className="w-12 h-12" style={{ color: 'var(--accent-primary-text)' }} />
-            </div>
-          </div>
-
-          <p className="talk-prose font-semibold text-3xl md:text-4xl">
-            מקשיב לך ברוגע...
+      <main className="flex flex-1 flex-col pt-16 pb-8">
+        <div className="flex flex-1 flex-col justify-center gap-6">
+          <VoiceThread read={readVoice} />
+          <p className="px-6 text-center text-[length:calc(var(--talk)*1.4)] leading-snug font-semibold">
+            {words}
           </p>
         </div>
-
-        <div className="w-full max-w-xl pt-10">
+        <div className="mx-auto w-full max-w-xl px-6">
           <button
             type="button"
             onClick={handleFinish}
-            className="w-full min-h-[76px] px-8 py-5 rounded-2xl talk-prose font-bold flex items-center justify-center gap-3 cursor-pointer border-2 transition-colors"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--text-primary)',
-              color: 'var(--text-primary)',
-            }}
+            className="min-h-20 w-full rounded-2xl border-2 border-on-cloth px-6 py-4 text-talk font-bold transition-colors hover:bg-cloth-deep active:bg-cloth-deep"
           >
-            <Square className="w-6 h-6 shrink-0" aria-hidden="true" />
-            <span>לסיים להיום</span>
+            לסיים להיום
           </button>
         </div>
       </main>
     );
   }
 
+  const stopped = phase === 'error' || phase === 'no-microphone';
+  const press = isFemale ? 'לחצי' : 'לחץ';
+
   return (
-    <main className="max-w-3xl mx-auto px-5 py-8 md:py-12">
-      {/* Visible Text size & Contrast controls */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-4 pb-6 mb-8 border-b"
-        style={{ borderColor: 'var(--border-hairline)' }}
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-base font-semibold ml-1" style={{ color: 'var(--text-secondary)' }}>
-            גודל טקסט:
-          </span>
-          <div
-            className="inline-flex items-center p-1 rounded-lg border gap-1"
-            style={{
-              backgroundColor: 'var(--bg-surface-soft)',
-              borderColor: 'var(--border-hairline)',
-            }}
-            role="group"
-            aria-label="גודל טקסט"
-          >
-            {TEXT_SIZE_OPTIONS.map((opt) => {
-              const active = prefs.textSize === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onPrefsChange({ ...prefs, textSize: opt.id })}
-                  className="px-3.5 py-2 rounded-md text-base font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-                  style={
-                    active
-                      ? {
-                          backgroundColor: 'var(--bg-surface)',
-                          color: 'var(--text-primary)',
-                        }
-                      : {
-                          backgroundColor: 'transparent',
-                          color: 'var(--text-secondary)',
-                        }
-                  }
-                  aria-pressed={active}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={toggleContrast}
-          className="px-4 py-2 rounded-lg border text-base font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-          style={
-            prefs.contrast === 'high'
-              ? {
-                  backgroundColor: 'var(--text-primary)',
-                  color: 'var(--bg-surface)',
-                  borderColor: 'var(--text-primary)',
-                }
-              : {
-                  backgroundColor: 'var(--bg-surface)',
-                  color: 'var(--text-primary)',
-                  borderColor: 'var(--border-hairline)',
-                }
-          }
-          aria-pressed={prefs.contrast === 'high'}
-        >
-          {prefs.contrast === 'high' ? 'ניגודיות: גבוהה' : 'ניגודיות: רגילה'}
-        </button>
-      </div>
-
-      {/* Main calm content */}
-      <div className="space-y-8 text-center">
-        {phase === 'error' ? (
-          <div className="py-10 space-y-8">
-            <h1 className="talk-prose text-3xl md:text-4xl font-bold">
-              השיחה נעצרה לרגע.
+    <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-between gap-10 px-6 pt-4 pb-8">
+      <div className="flex flex-1 flex-col justify-center gap-8">
+        {phase === 'no-microphone' ? (
+          <div className="space-y-4" role="status">
+            <h1 className="font-cover text-[length:calc(var(--talk)*1.7)]">
+              עוד לא שומעים אותך
             </h1>
-            <p className="talk-prose" style={{ color: 'var(--text-secondary)' }}>
-              {isFemale
-                ? 'לחצי על הכפתור הגדול כדי לנסות שוב.'
-                : 'לחץ על הכפתור הגדול כדי לנסות שוב.'}
+            <p className="text-talk text-on-cloth-soft">
+              המיקרופון סגור. מישהו מהמשפחה יכול לפתוח אותו בהגדרות הדפדפן, ואז אפשר לנסות שוב.
             </p>
-            <button
-              type="button"
-              onClick={handleStart}
-              className="w-full min-h-[82px] px-8 py-5 rounded-2xl talk-prose font-bold flex items-center justify-center gap-3 cursor-pointer transition-colors"
-              style={{
-                backgroundColor: 'var(--accent-primary)',
-                color: 'var(--accent-primary-text)',
-              }}
-            >
-              <Mic className="w-7 h-7 shrink-0" aria-hidden="true" />
-              <span>להתחיל לדבר</span>
-            </button>
+          </div>
+        ) : phase === 'error' ? (
+          <div className="space-y-4" role="status">
+            <h1 className="font-cover text-[length:calc(var(--talk)*1.7)]">
+              השיחה נעצרה לרגע
+            </h1>
+            <p className="text-talk text-on-cloth-soft">
+              {press} על הכפתור הגדול כדי לנסות שוב.
+            </p>
           </div>
         ) : (
           <>
-            <div
-              className="w-full aspect-[16/9] max-h-[300px] rounded-2xl overflow-hidden border"
-              style={{
-                borderColor: 'var(--border-hairline)',
-                backgroundColor: 'var(--bg-surface-soft)',
-              }}
-            >
-              {imageFailed ? (
-                <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6">
-                  <BookOpen
-                    className="w-12 h-12"
-                    style={{ color: 'var(--accent-primary)' }}
-                    aria-hidden="true"
-                  />
-                  <span className="text-xl font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    סיפורי {name}
-                  </span>
-                </div>
-              ) : (
-                <img
-                  src={HERO_IMAGE_PATH}
-                  alt="מחברת פתוחה וכוס תה חמה ליד חלון מואר"
-                  referrerPolicy="no-referrer"
-                  onError={() => setImageFailed(true)}
-                  className="w-full h-full object-cover"
-                />
-              )}
-            </div>
-
+            <h1 className="font-cover text-[length:calc(var(--talk)*2.1)] leading-[1.2]">
+              הסיפורים של {name}
+            </h1>
             <div className="space-y-4">
-              <h1 className="text-4xl md:text-5xl font-bold">
-                שלום, {name}
-              </h1>
-              <p
-                className="talk-prose max-w-2xl mx-auto"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {isFemale
-                  ? 'כדי שנוכל לשמוע את הסיפורים שלך, הדפדפן יבקש עכשיו רשות להשתמש במיקרופון — לחצי על ״אפשר״.'
-                  : 'כדי שנוכל לשמוע את הסיפורים שלך, הדפדפן יבקש עכשיו רשות להשתמש במיקרופון — לחץ על ״אפשר״.'}
-              </p>
-            </div>
-
-            <div className="pt-2">
-              <button
-                type="button"
-                onClick={handleStart}
-                disabled={phase === 'connecting'}
-                className="w-full min-h-[82px] px-8 py-5 rounded-2xl talk-prose font-bold flex items-center justify-center gap-3 cursor-pointer disabled:opacity-75 disabled:cursor-wait transition-colors"
-                style={{
-                  backgroundColor: 'var(--accent-primary)',
-                  color: 'var(--accent-primary-text)',
-                }}
-              >
-                <Mic className="w-7 h-7 shrink-0" aria-hidden="true" />
-                <span>{phase === 'connecting' ? 'מתחבר ברוגע...' : 'להתחיל לדבר'}</span>
-              </button>
+              <BookBlock sessions={sessions} className="w-full max-w-md" />
+              <p className="text-talk text-on-cloth-soft">{countLabel(told.length)}</p>
             </div>
           </>
         )}
+
+        <div className="space-y-5">
+          <MainButton onClick={handleStart} disabled={phase === 'connecting'}>
+            {phase === 'connecting' ? 'רגע, מתחברים' : stopped ? 'לנסות שוב' : 'להתחיל לדבר'}
+          </MainButton>
+          {!micAllowed && !stopped && (
+            <p className="text-talk text-on-cloth-soft">
+              אם מופיעה שאלה על המיקרופון, {press} על ״אפשר״.
+            </p>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <div role="group" aria-label="גודל הכתב" className="flex items-end gap-1">
+          {TEXT_SIZES.map((size) => {
+            const active = prefs.textSize === size.id;
+            return (
+              <button
+                key={size.id}
+                type="button"
+                onClick={() => onPrefsChange({ ...prefs, textSize: size.id })}
+                aria-pressed={active}
+                aria-label={size.label}
+                className={`flex h-14 w-14 items-center justify-center rounded-xl border-2 leading-none font-semibold ${
+                  active ? 'border-on-cloth' : 'border-transparent text-on-cloth-soft'
+                }`}
+                style={{ fontSize: size.px }}
+              >
+                א
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            onPrefsChange({ ...prefs, contrast: prefs.contrast === 'high' ? 'warm' : 'high' })
+          }
+          aria-pressed={prefs.contrast === 'high'}
+          className="min-h-14 text-[24px] font-semibold text-on-cloth-soft underline decoration-2 underline-offset-8"
+        >
+          {prefs.contrast === 'high' ? 'צבעים רגילים' : 'צבעים חזקים'}
+        </button>
       </div>
     </main>
   );

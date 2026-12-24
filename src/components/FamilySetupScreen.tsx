@@ -1,531 +1,339 @@
-import { Check, Plus, Trash2 } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
+import type { FamilyCloud } from '../cloud/useFamilyCloud';
 import { LANGUAGE_OPTIONS, VOICE_OPTIONS } from '../config';
 import type { FamilySetup, GenderForm } from '../types';
+import { CloudSection } from './CloudSection';
 
 interface FamilySetupScreenProps {
   initialSetup: FamilySetup;
   onSave: (setup: FamilySetup) => void;
+  cloud: FamilyCloud;
+  onDeleteEverything: () => Promise<void>;
 }
 
-export function FamilySetupScreen({ initialSetup, onSave }: FamilySetupScreenProps) {
+const INPUT =
+  'w-full min-h-13 rounded-lg border border-field-line bg-page px-4 py-3 text-ink focus-visible:outline-offset-0';
+const QUIET_BUTTON =
+  'min-h-12 font-semibold text-cloth underline decoration-1 underline-offset-6 hover:decoration-2';
+
+function Section({
+  title,
+  note,
+  children,
+}: {
+  title: string;
+  note?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="grid gap-x-12 gap-y-6 border-t border-rule py-10 lg:grid-cols-[15rem_1fr]">
+      <div className="space-y-2">
+        <h2 className="text-2xl font-bold">{title}</h2>
+        {note && <p className="text-base text-ink-soft">{note}</p>}
+      </div>
+      <div className="space-y-6">{children}</div>
+    </section>
+  );
+}
+
+type TextKey = {
+  [K in keyof FamilySetup]: FamilySetup[K] extends string ? K : never;
+}[keyof FamilySetup];
+
+export function FamilySetupScreen({
+  initialSetup,
+  onSave,
+  cloud,
+  onDeleteEverything,
+}: FamilySetupScreenProps) {
   const [form, setForm] = useState<FamilySetup>(() => ({
     ...initialSetup,
-    keyPeople: initialSetup.keyPeople.length > 0 ? initialSetup.keyPeople : [{ name: '', relation: '' }],
+    keyPeople:
+      initialSetup.keyPeople.length > 0 ? initialSetup.keyPeople : [{ name: '', relation: '' }],
     sensitiveTopics:
       initialSetup.sensitiveTopics.length > 0
         ? initialSetup.sensitiveTopics
         : [{ topic: '', handlingNote: '' }],
   }));
-  const [savedVisible, setSavedVisible] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const baseId = useId();
 
   const updateField = <K extends keyof FamilySetup>(key: K, value: FamilySetup[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
-    if (savedVisible) setSavedVisible(false);
+    setDirty(true);
+    setSaved(false);
   };
 
-  const handlePersonChange = (idx: number, field: 'name' | 'relation', value: string) => {
-    const next = form.keyPeople.map((p, i) => (i === idx ? { ...p, [field]: value } : p));
-    updateField('keyPeople', next);
-  };
-
-  const addPerson = () => {
-    updateField('keyPeople', [...form.keyPeople, { name: '', relation: '' }]);
-  };
-
-  const removePerson = (idx: number) => {
-    const next = form.keyPeople.filter((_, i) => i !== idx);
-    updateField('keyPeople', next.length > 0 ? next : [{ name: '', relation: '' }]);
-  };
-
-  const handleSensitiveChange = (idx: number, field: 'topic' | 'handlingNote', value: string) => {
-    const next = form.sensitiveTopics.map((t, i) => (i === idx ? { ...t, [field]: value } : t));
-    updateField('sensitiveTopics', next);
-  };
-
-  const addSensitiveTopic = () => {
-    updateField('sensitiveTopics', [...form.sensitiveTopics, { topic: '', handlingNote: '' }]);
-  };
-
-  const removeSensitiveTopic = (idx: number) => {
-    const next = form.sensitiveTopics.filter((_, i) => i !== idx);
-    updateField('sensitiveTopics', next.length > 0 ? next : [{ topic: '', handlingNote: '' }]);
-  };
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned: FamilySetup = {
+  const save = () => {
+    onSave({
       ...form,
       fullName: form.fullName.trim(),
       preferredName: form.preferredName.trim(),
       keyPeople: form.keyPeople.filter((p) => p.name.trim() || p.relation.trim()),
       sensitiveTopics: form.sensitiveTopics.filter((t) => t.topic.trim() || t.handlingNote.trim()),
+    });
+    setDirty(false);
+    setSaved(true);
+  };
+
+  const field = (
+    key: TextKey,
+    label: string,
+    options: {
+      example?: string;
+      required?: boolean;
+      rows?: number;
+      numeric?: boolean;
+      choices?: { value: string; label: string }[];
+    } = {}
+  ) => {
+    const id = `${baseId}-${key}`;
+    const common = {
+      id,
+      value: form[key],
+      required: options.required,
+      'aria-describedby': options.example ? `${id}-example` : undefined,
+      className: INPUT,
+      onChange: (
+        e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
+      ) => updateField(key, e.target.value as FamilySetup[typeof key]),
     };
-    onSave(cleaned);
-    setSavedVisible(true);
-  };
-
-  const inputStyle: React.CSSProperties = {
-    backgroundColor: 'var(--bg-surface)',
-    borderColor: 'var(--border-hairline)',
-    color: 'var(--text-primary)',
-  };
-
-  return (
-    <div className="max-w-3xl mx-auto px-5 py-8 md:py-12">
-      <div className="mb-10 pb-6 border-b" style={{ borderColor: 'var(--border-hairline)' }}>
-        <h1 className="text-3xl md:text-4xl font-bold mb-2">הגדרות משפחה</h1>
-        <p className="text-lg" style={{ color: 'var(--text-secondary)' }}>
-          הפרטים כאן מיועדים לבן או בת המשפחה, כדי לעזור למראיין להכיר את הרקע ברכות ובעדינות. הכול נשמר מקומית במכשיר הזה.
-        </p>
+    return (
+      <div className="space-y-2">
+        <label htmlFor={id} className="block font-semibold">
+          {label}
+        </label>
+        {options.choices ? (
+          <select {...common}>
+            {options.choices.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        ) : options.rows ? (
+          <textarea {...common} rows={options.rows} />
+        ) : (
+          <input {...common} type="text" inputMode={options.numeric ? 'numeric' : undefined} />
+        )}
+        {options.example && (
+          <p id={`${id}-example`} className="text-base text-ink-soft">
+            {options.example}
+          </p>
+        )}
       </div>
+    );
+  };
 
-      <form onSubmit={handleSubmit} className="space-y-10">
-        {/* Section 1: Basic profile */}
-        <section className="space-y-6">
-          <h2 className="text-2xl font-bold">פרטי יסוד</h2>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div>
-              <label htmlFor="fullName" className="block text-base font-semibold mb-2">
-                שם מלא של סבא / סבתא
-              </label>
-              <input
-                id="fullName"
-                type="text"
-                value={form.fullName}
-                onChange={(e) => updateField('fullName', e.target.value)}
-                placeholder="למשל: אברהם כהן"
-                className="w-full px-4 py-3 rounded-lg border text-lg"
-                style={inputStyle}
-                required
-              />
-            </div>
-
-            <div>
-              <label htmlFor="preferredName" className="block text-base font-semibold mb-2">
-                שם מועדף לפנייה
-              </label>
-              <input
-                id="preferredName"
-                type="text"
-                value={form.preferredName}
-                onChange={(e) => updateField('preferredName', e.target.value)}
-                placeholder="למשל: סבא אבי / מרים"
-                className="w-full px-4 py-3 rounded-lg border text-lg"
-                style={inputStyle}
-                required
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div>
-              <label htmlFor="genderForm" className="block text-base font-semibold mb-2">
-                לשון פנייה בעברית
-              </label>
-              <select
-                id="genderForm"
-                value={form.genderForm}
-                onChange={(e) => updateField('genderForm', e.target.value as GenderForm)}
-                className="w-full px-4 py-3 rounded-lg border text-lg"
-                style={inputStyle}
-              >
-                <option value="male">זכר (סבא)</option>
-                <option value="female">נקבה (סבתא)</option>
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="birthYear" className="block text-base font-semibold mb-2">
-                שנת לידה
-              </label>
-              <input
-                id="birthYear"
-                type="text"
-                inputMode="numeric"
-                value={form.birthYear}
-                onChange={(e) => updateField('birthYear', e.target.value)}
-                placeholder="למשל: 1942"
-                className="w-full px-4 py-3 rounded-lg border text-lg tabular-nums"
-                style={inputStyle}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="birthplace" className="block text-base font-semibold mb-2">
-                מקום לידה
-              </label>
-              <input
-                id="birthplace"
-                type="text"
-                value={form.birthplace}
-                onChange={(e) => updateField('birthplace', e.target.value)}
-                placeholder="למשל: ירושלים / ורשה"
-                className="w-full px-4 py-3 rounded-lg border text-lg"
-                style={inputStyle}
-              />
-            </div>
-          </div>
-        </section>
-
-        {/* Section 2: Languages */}
-        <section
-          className="space-y-6 pt-8 border-t"
-          style={{ borderColor: 'var(--border-hairline)' }}
-        >
-          <h2 className="text-2xl font-bold">שפות</h2>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div>
-              <label htmlFor="languages" className="block text-base font-semibold mb-2">
-                שפות שהם מדברים
-              </label>
-              <input
-                id="languages"
-                type="text"
-                value={form.languages}
-                onChange={(e) => updateField('languages', e.target.value)}
-                placeholder="למשל: עברית, יידיש, אנגלית"
-                className="w-full px-4 py-3 rounded-lg border text-lg"
-                style={inputStyle}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="startLanguage" className="block text-base font-semibold mb-2">
-                שפת פתיחת השיחה
-              </label>
-              <select
-                id="startLanguage"
-                value={form.startLanguage}
-                onChange={(e) => updateField('startLanguage', e.target.value)}
-                className="w-full px-4 py-3 rounded-lg border text-lg"
-                style={inputStyle}
-              >
-                {LANGUAGE_OPTIONS.map((lang) => (
-                  <option key={lang.code} value={lang.code}>
-                    {lang.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <fieldset>
-            <legend className="text-base font-semibold mb-2">האם הם מערבבים שפות?</legend>
-            <div className="flex items-center gap-6">
-              <label className="inline-flex items-center gap-2 text-lg cursor-pointer">
-                <input
-                  type="radio"
-                  name="mixesLanguages"
-                  checked={form.mixesLanguages === true}
-                  onChange={() => updateField('mixesLanguages', true)}
-                  className="w-5 h-5"
-                />
-                <span>כן</span>
-              </label>
-              <label className="inline-flex items-center gap-2 text-lg cursor-pointer">
-                <input
-                  type="radio"
-                  name="mixesLanguages"
-                  checked={form.mixesLanguages === false}
-                  onChange={() => updateField('mixesLanguages', false)}
-                  className="w-5 h-5"
-                />
-                <span>לא</span>
-              </label>
-            </div>
-          </fieldset>
-        </section>
-
-        {/* Section 3: Key people */}
-        <section
-          className="space-y-4 pt-8 border-t"
-          style={{ borderColor: 'var(--border-hairline)' }}
-        >
-          <div className="flex items-center justify-between gap-4">
-            <h2 className="text-2xl font-bold">אנשים מרכזיים בחייהם</h2>
+  /** Rows of two short answers, used for people and for sensitive topics. */
+  const pairs = <K extends 'keyPeople' | 'sensitiveTopics'>(
+    key: K,
+    parts: { field: string; label: string }[],
+    addLabel: string,
+    empty: FamilySetup[K][number]
+  ) => {
+    const rows = form[key] as unknown as Record<string, string>[];
+    const update = (next: Record<string, string>[]) =>
+      updateField(key, next as unknown as FamilySetup[K]);
+    return (
+      <div className="space-y-5">
+        {rows.map((row, idx) => (
+          <div key={idx} className="grid gap-x-4 gap-y-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+            {parts.map((part) => {
+              const id = `${baseId}-${key}-${idx}-${part.field}`;
+              return (
+                <div key={part.field} className="space-y-2">
+                  <label htmlFor={id} className="block font-semibold">
+                    {part.label}
+                  </label>
+                  <input
+                    id={id}
+                    type="text"
+                    value={row[part.field]}
+                    onChange={(e) =>
+                      update(
+                        rows.map((r, i) => (i === idx ? { ...r, [part.field]: e.target.value } : r))
+                      )
+                    }
+                    className={INPUT}
+                  />
+                </div>
+              );
+            })}
             <button
               type="button"
-              onClick={addPerson}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border text-base font-semibold cursor-pointer whitespace-nowrap shrink-0"
-              style={inputStyle}
+              onClick={() => {
+                const next = rows.filter((_, i) => i !== idx);
+                update(next.length > 0 ? next : [empty as unknown as Record<string, string>]);
+              }}
+              aria-label={`להסיר ${Object.values(row).find(Boolean) ?? 'שורה ריקה'}`}
+              className={`${QUIET_BUTTON} justify-self-start px-2`}
             >
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              <span>הוספת אדם</span>
+              להסיר
             </button>
           </div>
-
-          <div className="space-y-3">
-            {form.keyPeople.map((person, idx) => (
-              <div key={idx} className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
-                <input
-                  type="text"
-                  value={person.name}
-                  onChange={(e) => handlePersonChange(idx, 'name', e.target.value)}
-                  placeholder="שם (למשל: רחל)"
-                  aria-label="שם האדם"
-                  className="flex-1 px-4 py-2.5 rounded-lg border text-base"
-                  style={inputStyle}
-                />
-                <input
-                  type="text"
-                  value={person.relation}
-                  onChange={(e) => handlePersonChange(idx, 'relation', e.target.value)}
-                  placeholder="קשר (למשל: אישה / אח / חבר ילדות)"
-                  aria-label="קשר משפחתי או אישי"
-                  className="flex-1 px-4 py-2.5 rounded-lg border text-base"
-                  style={inputStyle}
-                />
-                <button
-                  type="button"
-                  onClick={() => removePerson(idx)}
-                  aria-label="הסרת שורה"
-                  className="p-2.5 rounded-lg border cursor-pointer shrink-0 flex items-center justify-center"
-                  style={inputStyle}
-                >
-                  <Trash2 className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} />
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Section 4: Story context */}
-        <section
-          className="space-y-6 pt-8 border-t"
-          style={{ borderColor: 'var(--border-hairline)' }}
+        ))}
+        <button
+          type="button"
+          onClick={() => update([...rows, empty as unknown as Record<string, string>])}
+          className={QUIET_BUTTON}
         >
-          <h2 className="text-2xl font-bold">רקע לשיחות</h2>
+          {addLabel}
+        </button>
+      </div>
+    );
+  };
 
-          <div>
-            <label htmlFor="keyPlacesAndDates" className="block text-base font-semibold mb-2">
-              מקומות ותאריכים מרכזיים
-            </label>
-            <textarea
-              id="keyPlacesAndDates"
-              rows={2}
-              value={form.keyPlacesAndDates}
-              onChange={(e) => updateField('keyPlacesAndDates', e.target.value)}
-              placeholder="למשל: עלייה לארץ ב-1951, מעבר לחיפה ב-1968, פתיחת המאפייה ב-1975"
-              className="w-full px-4 py-3 rounded-lg border text-base"
-              style={inputStyle}
-            />
+  const isFemale = form.genderForm === 'female';
+
+  return (
+    <main className="mx-auto max-w-5xl px-5 pt-10 pb-16">
+      <h1 className="text-4xl font-bold">הגדרות משפחה</h1>
+      <p className="mt-3 mb-10 max-w-[62ch] text-ink-soft">
+        ממלאים פעם אחת, וככה המראיין יודע מה לשאול. חובה למלא רק שני שמות.
+      </p>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+        // Leaving a field keeps what was typed, also without pressing the button
+        onBlur={() => dirty && save()}
+      >
+        <Section title="על מי הספר">
+          <div className="grid gap-6 sm:grid-cols-2">
+            {field('fullName', 'שם מלא (חובה)', { required: true })}
+            {field('preferredName', 'איך פונים אליהם (חובה)', {
+              required: true,
+              example: 'למשל: סבא אבי',
+            })}
+            {field('genderForm', 'לשון פנייה', {
+              choices: [
+                { value: 'male' satisfies GenderForm, label: 'זכר' },
+                { value: 'female' satisfies GenderForm, label: 'נקבה' },
+              ],
+            })}
+            {field('birthYear', 'שנת לידה', { numeric: true })}
+            {field('birthplace', 'מקום לידה')}
           </div>
+        </Section>
 
-          <div>
-            <label htmlFor="lovesToTalkAbout" className="block text-base font-semibold mb-2">
-              נושאים שהם אוהבים לדבר עליהם
-            </label>
-            <textarea
-              id="lovesToTalkAbout"
-              rows={2}
-              value={form.lovesToTalkAbout}
-              onChange={(e) => updateField('lovesToTalkAbout', e.target.value)}
-              placeholder="למשל: הבישולים של אמא, הים, מוסיקה של פעם, העבודה בנגרייה"
-              className="w-full px-4 py-3 rounded-lg border text-base"
-              style={inputStyle}
-            />
+        <Section title="שפות">
+          <div className="grid gap-6 sm:grid-cols-2">
+            {field('languages', 'שפות שהם מדברים', { example: 'למשל: עברית, יידיש' })}
+            {field('startLanguage', 'באיזו שפה לפתוח', {
+              choices: LANGUAGE_OPTIONS.map((l) => ({ value: l.code, label: l.label })),
+            })}
           </div>
-
-          <div>
-            <label htmlFor="familyHopes" className="block text-base font-semibold mb-2">
-              מה המשפחה מקווה לשמר בספר
-            </label>
-            <textarea
-              id="familyHopes"
-              rows={2}
-              value={form.familyHopes}
-              onChange={(e) => updateField('familyHopes', e.target.value)}
-              placeholder="למשל: איך הם הכירו, סיפורי הילדות, הערכים והעצות לנכדים"
-              className="w-full px-4 py-3 rounded-lg border text-base"
-              style={inputStyle}
-            />
-          </div>
-
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-4">
-              <label className="text-base font-semibold">
-                נושאים רגישים ואיך להתייחס לכל אחד
-              </label>
-              <button
-                type="button"
-                onClick={addSensitiveTopic}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border text-base font-semibold cursor-pointer whitespace-nowrap shrink-0"
-                style={inputStyle}
-              >
-                <Plus className="w-4 h-4" aria-hidden="true" />
-                <span>הוספת נושא</span>
-              </button>
-            </div>
-            {form.sensitiveTopics.map((item, idx) => (
-              <div key={idx} className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
-                <input
-                  type="text"
-                  value={item.topic}
-                  onChange={(e) => handleSensitiveChange(idx, 'topic', e.target.value)}
-                  placeholder="הנושא הרגיש"
-                  aria-label="נושא רגיש"
-                  className="flex-1 px-4 py-2.5 rounded-lg border text-base"
-                  style={inputStyle}
-                />
-                <input
-                  type="text"
-                  value={item.handlingNote}
-                  onChange={(e) => handleSensitiveChange(idx, 'handlingNote', e.target.value)}
-                  placeholder="איך להתייחס (למשל: לא ללחוץ, לעבור הלאה אם קשה)"
-                  aria-label="הערת התייחסות לנושא הרגיש"
-                  className="flex-[1.4] px-4 py-2.5 rounded-lg border text-base"
-                  style={inputStyle}
-                />
-                <button
-                  type="button"
-                  onClick={() => removeSensitiveTopic(idx)}
-                  aria-label="הסרת נושא"
-                  className="p-2.5 rounded-lg border cursor-pointer shrink-0 flex items-center justify-center"
-                  style={inputStyle}
-                >
-                  <Trash2 className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} />
-                </button>
-              </div>
-            ))}
-          </div>
-
-          <div>
-            <label htmlFor="notes" className="block text-base font-semibold mb-2">
-              הערות על שמיעה, קצב דיבור ומצב רוח
-            </label>
-            <textarea
-              id="notes"
-              rows={2}
-              value={form.notes}
-              onChange={(e) => updateField('notes', e.target.value)}
-              placeholder="למשל: שמיעה טובה יותר בצד ימין, חושבים בשקט לפני שעונים, אוהבים שיחות רגועות בבוקר"
-              className="w-full px-4 py-3 rounded-lg border text-base"
-              style={inputStyle}
-            />
-          </div>
-        </section>
-
-        {/* Section 5: Family member & interviewer style */}
-        <section
-          className="space-y-6 pt-8 border-t"
-          style={{ borderColor: 'var(--border-hairline)' }}
-        >
-          <h2 className="text-2xl font-bold">המשפחה והמראיין</h2>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div>
-              <label htmlFor="familyMemberName" className="block text-base font-semibold mb-2">
-                שם בן/בת המשפחה המארגן
-              </label>
-              <input
-                id="familyMemberName"
-                type="text"
-                value={form.familyMemberName}
-                onChange={(e) => updateField('familyMemberName', e.target.value)}
-                placeholder="למשל: דנה"
-                className="w-full px-4 py-3 rounded-lg border text-lg"
-                style={inputStyle}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="familyMemberRelation" className="block text-base font-semibold mb-2">
-                הקשר לסבא / לסבתא
-              </label>
-              <input
-                id="familyMemberRelation"
-                type="text"
-                value={form.familyMemberRelation}
-                onChange={(e) => updateField('familyMemberRelation', e.target.value)}
-                placeholder="למשל: הנכדה / הבן"
-                className="w-full px-4 py-3 rounded-lg border text-lg"
-                style={inputStyle}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="sessionFocus" className="block text-base font-semibold mb-2">
-              מוקד לשיחה הבאה (אופציונלי)
-            </label>
-            <input
-              id="sessionFocus"
-              type="text"
-              value={form.sessionFocus}
-              onChange={(e) => updateField('sessionFocus', e.target.value)}
-              placeholder="למשל: בית הילדות והשכונה, או איך הכירו"
-              className="w-full px-4 py-3 rounded-lg border text-lg"
-              style={inputStyle}
-            />
-          </div>
-
-          <div>
-            <label htmlFor="voiceName" className="block text-base font-semibold mb-2">
-              קול המראיין
-            </label>
-            <select
-              id="voiceName"
-              value={form.voiceName}
-              onChange={(e) => updateField('voiceName', e.target.value)}
-              className="w-full px-4 py-3 rounded-lg border text-lg"
-              style={inputStyle}
-            >
-              {VOICE_OPTIONS.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.label} — {v.description}
-                </option>
+          <fieldset>
+            <legend className="font-semibold">הם מערבבים שפות באמצע משפט?</legend>
+            <div className="flex gap-8">
+              {[
+                { value: true, label: 'כן' },
+                { value: false, label: 'לא' },
+              ].map((option) => (
+                <label key={option.label} className="flex min-h-12 cursor-pointer items-center gap-3">
+                  <input
+                    type="radio"
+                    name="mixesLanguages"
+                    checked={form.mixesLanguages === option.value}
+                    onChange={() => updateField('mixesLanguages', option.value)}
+                    className="h-6 w-6"
+                  />
+                  {option.label}
+                </label>
               ))}
-            </select>
-          </div>
+            </div>
+          </fieldset>
+        </Section>
 
-          <div>
-            <label htmlFor="personality" className="block text-base font-semibold mb-2">
-              אישיות המראיין (אופציונלי)
-            </label>
-            <textarea
-              id="personality"
-              rows={3}
-              value={form.personality}
-              onChange={(e) => updateField('personality', e.target.value)}
-              placeholder="אם משאירים ריק: רגוע, אדיב, סקרן באמת, כמו קרוב משפחה צעיר ומכבד. לעולם לא מתקתק ולא רשמי מדי."
-              className="w-full px-4 py-3 rounded-lg border text-base"
-              style={inputStyle}
-            />
-          </div>
-        </section>
+        <Section title="אנשים חשובים" note="כדי שהמראיין יבין על מי מדברים.">
+          {pairs(
+            'keyPeople',
+            [
+              { field: 'name', label: 'שם' },
+              { field: 'relation', label: 'מי זה בשבילם' },
+            ],
+            'להוסיף אדם',
+            { name: '', relation: '' }
+          )}
+        </Section>
 
-        {/* Save action */}
-        <div
-          className="pt-6 border-t flex flex-wrap items-center gap-4"
-          style={{ borderColor: 'var(--border-hairline)' }}
+        <Section title="על מה לדבר">
+          {field('keyPlacesAndDates', 'מקומות ושנים חשובים', {
+            rows: 2,
+            example: 'למשל: עלו לארץ ב-1951, עברו לחיפה ב-1968',
+          })}
+          {field('lovesToTalkAbout', 'על מה הם אוהבים לדבר', { rows: 2 })}
+          {field('familyHopes', 'מה הכי חשוב לכם שיהיה בספר', { rows: 2 })}
+          {field('sessionFocus', 'נושא לשיחה הבאה', {
+            example: 'למשל: הבית שבו גדלו. אפשר להשאיר ריק.',
+          })}
+        </Section>
+
+        <Section
+          title="נושאים רגישים"
+          note="המראיין מקבל את ההנחיות שלכם לכל נושא."
         >
+          {pairs(
+            'sensitiveTopics',
+            [
+              { field: 'topic', label: 'נושא' },
+              { field: 'handlingNote', label: 'איך להתייחס' },
+            ],
+            'להוסיף נושא',
+            { topic: '', handlingNote: '' }
+          )}
+        </Section>
+
+        <Section title="המראיין">
+          <div className="grid gap-6 sm:grid-cols-2">
+            {field('voiceName', 'קול', {
+              choices: VOICE_OPTIONS.map((v) => ({
+                value: v.id,
+                label: `${v.description} (${v.id})`,
+              })),
+            })}
+          </div>
+          {field('notes', 'שמיעה, קצב דיבור ומצב רוח', {
+            rows: 2,
+            example: 'למשל: שומעים טוב יותר לאט ובקול',
+          })}
+          {field('personality', 'אופי המראיין', {
+            rows: 2,
+            example: 'אם משאירים ריק: רגוע, סקרן ומכבד, כמו קרוב משפחה צעיר.',
+          })}
+        </Section>
+
+        <Section title="מי מהמשפחה מארגן">
+          <div className="grid gap-6 sm:grid-cols-2">
+            {field('familyMemberName', 'שם')}
+            {field('familyMemberRelation', isFemale ? 'מי זה בשביל סבתא' : 'מי זה בשביל סבא', {
+              example: 'למשל: הנכדה',
+            })}
+          </div>
+        </Section>
+
+        <div className="sticky bottom-0 flex min-h-20 flex-wrap items-center gap-x-6 gap-y-2 border-t border-rule bg-page py-4">
           <button
             type="submit"
-            className="px-10 py-3.5 rounded-xl text-xl font-semibold cursor-pointer transition-colors"
-            style={{
-              backgroundColor: 'var(--accent-primary)',
-              color: 'var(--accent-primary-text)',
-            }}
+            className="min-h-13 rounded-xl bg-cloth px-10 text-xl font-bold text-on-cloth hover:bg-cloth-deep"
           >
-            שמירה
+            לשמור
           </button>
-
-          {savedVisible && (
-            <span
-              role="status"
-              aria-live="polite"
-              className="inline-flex items-center gap-1.5 text-lg font-semibold"
-              style={{ color: 'var(--success-text)' }}
-            >
-              <Check className="w-5 h-5" aria-hidden="true" />
-              <span>נשמר</span>
-            </span>
-          )}
+          <span role="status" className="font-semibold text-done">
+            {saved ? 'נשמר' : ''}
+          </span>
         </div>
       </form>
-    </div>
+
+      <CloudSection
+        cloud={cloud}
+        grandparentName={form.preferredName.trim() || (isFemale ? 'סבתא' : 'סבא')}
+        onDeleteEverything={onDeleteEverything}
+      />
+    </main>
   );
 }

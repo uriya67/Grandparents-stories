@@ -77,6 +77,7 @@ export function pickSupportedAudioMimeType(): string {
   const candidates = [
     'audio/webm;codecs=opus',
     'audio/webm',
+    'audio/mp4',
     'audio/ogg;codecs=opus',
   ];
   for (const type of candidates) {

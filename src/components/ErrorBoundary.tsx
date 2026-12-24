@@ -22,40 +22,21 @@ export class ErrorBoundary extends React.Component<
   }
 
   render() {
-    if (this.state.hasError) {
-      return (
-        <div
-          dir="rtl"
-          className="min-h-screen flex items-center justify-center p-6"
-          style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
-        >
-          <div
-            className="max-w-lg w-full rounded-xl p-8 text-center border"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-hairline)',
-            }}
+    if (!this.state.hasError) return this.props.children;
+    return (
+      <main className="on-cloth flex min-h-dvh flex-col justify-center gap-8 bg-cloth px-6 text-on-cloth">
+        <div className="mx-auto w-full max-w-xl space-y-8">
+          <h1 className="font-cover text-5xl">צריך לפתוח את העמוד מחדש</h1>
+          <p className="text-2xl text-on-cloth-soft">השיחות שכבר נשמרו נמצאות כאן.</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="min-h-24 w-full rounded-2xl bg-thread px-6 text-3xl font-bold text-on-thread hover:bg-thread-press"
           >
-            <h1 className="text-3xl font-bold mb-4">משהו השתבש ברגע זה</h1>
-            <p className="text-xl mb-8" style={{ color: 'var(--text-secondary)' }}>
-              אל דאגה, השיחות שנשמרו עדיין בטוחות כאן. נסו לרענן את העמוד.
-            </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="px-8 py-4 rounded-xl text-xl font-semibold cursor-pointer transition-colors"
-              style={{
-                backgroundColor: 'var(--accent-primary)',
-                color: 'var(--accent-primary-text)',
-              }}
-            >
-              טעינה מחדש של העמוד
-            </button>
-          </div>
+            לפתוח מחדש
+          </button>
         </div>
-      );
-    }
-
-    return this.props.children;
+      </main>
+    );
   }
 }

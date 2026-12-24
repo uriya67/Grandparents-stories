@@ -182,3 +182,11 @@ export async function deleteAudioBlob(sessionId: string): Promise<void> {
     tx.onerror = () => db.close();
   });
 }
+
+/** Removes the family's details, conversations and recordings from this device. */
+export async function clearFamilyFromDevice(): Promise<void> {
+  const ids = loadSessions().map((s) => s.id);
+  localStorage.removeItem(SETUP_KEY);
+  localStorage.removeItem(SESSIONS_KEY);
+  await Promise.all(ids.map((id) => deleteAudioBlob(id)));
+}

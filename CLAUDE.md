@@ -8,5 +8,7 @@ Use the skills in `.claude/skills` for all work here:
 
 When skills disagree, the needs of an older grandparent win: text of at least 24px on the talk screen, one large main button, Hebrew right to left, no pop-ups or technical messages.
 
+The look is decided in `DESIGN.md`. Keep to it, or change it there first.
+
 Install with `bun install`. Check with `bun run lint` and `bun run test`.
 Use invented people only in tests and examples. This repository is public.

@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  Behavior,
   EndSensitivity,
+  FunctionResponseScheduling,
   GoogleGenAI,
   Modality,
   Type,
@@ -341,7 +343,15 @@ async function startServer(): Promise<void> {
             sessionResumption: resumptionHandle
               ? { handle: resumptionHandle }
               : {},
-            tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+            tools: [
+              {
+                // Taking a note must not make the interviewer pause or start talking again.
+                functionDeclarations: TOOL_DECLARATIONS.map((tool) => ({
+                  ...tool,
+                  behavior: Behavior.NON_BLOCKING,
+                })),
+              },
+            ],
           };
 
           const session = await liveAi.live.connect({
@@ -497,6 +507,7 @@ async function startServer(): Promise<void> {
             .map((r) => ({
               id: r.id,
               name: r.name,
+              scheduling: FunctionResponseScheduling.SILENT,
               response:
                 typeof r.response === 'object' && r.response !== null ? r.response : { ok: true },
             }));

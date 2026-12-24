@@ -1,13 +1,3 @@
-import {
-  ChevronDown,
-  ChevronUp,
-  Download,
-  Lock,
-  Pause,
-  Play,
-  RefreshCw,
-  Trash2,
-} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   buildAllSessionsMarkdown,
@@ -17,32 +7,45 @@ import {
   triggerBlobDownload,
   triggerTextDownload,
 } from '../markdownExport';
-import { getAudioBlob } from '../storage';
+import { audioExtension } from '../cloud/rows';
 import type { FamilySetup, StorySession } from '../types';
+import { BookBlock } from './BookBlock';
 
 interface SessionsScreenProps {
   setup: FamilySetup;
   sessions: StorySession[];
+  /** From this device, or from the account when it is not here. */
+  getRecording: (session: StorySession) => Promise<Blob | null>;
   onDeleteSession: (sessionId: string) => void;
   onRetrySummary: (session: StorySession) => void;
 }
 
+const DATE_FORMAT = new Intl.DateTimeFormat('he-IL', {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+});
+
 function formatDuration(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
-  if (mins === 0) return `${secs} שנ׳`;
-  return `${mins} דק׳ ${secs > 0 ? `${secs} שנ׳` : ''}`.trim();
+  const mins = Math.round(seconds / 60);
+  if (mins < 1) return 'פחות מדקה';
+  if (mins === 1) return 'דקה אחת';
+  return `${mins} דקות`;
 }
+
+const QUIET_BUTTON =
+  'min-h-12 font-semibold text-cloth underline decoration-1 underline-offset-6 hover:decoration-2';
 
 export function SessionsScreen({
   setup,
   sessions,
+  getRecording,
   onDeleteSession,
   onRetrySummary,
 }: SessionsScreenProps) {
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [audioMessage, setAudioMessage] = useState<Record<string, string>>({});
-  const [expandedTranscriptId, setExpandedTranscriptId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
@@ -84,11 +87,11 @@ export function SessionsScreen({
 
     stopAudio();
     try {
-      const blob = await getAudioBlob(session.id);
+      const blob = await getRecording(session);
       if (!blob || blob.size === 0) {
         setAudioMessage((prev) => ({
           ...prev,
-          [session.id]: 'לא נמצאה הקלטה שמורה לשיחה זו.',
+          [session.id]: 'אין הקלטה של השיחה הזאת.',
         }));
         return;
       }
@@ -103,7 +106,7 @@ export function SessionsScreen({
       audio.onerror = () => {
         setAudioMessage((prev) => ({
           ...prev,
-          [session.id]: 'לא ניתן לנגן את קובץ ההקלטה בדפדפן זה.',
+          [session.id]: 'הדפדפן הזה לא יודע לנגן את ההקלטה. אפשר להוריד אותה ולפתוח במכשיר אחר.',
         }));
         stopAudio();
       };
@@ -114,7 +117,7 @@ export function SessionsScreen({
       console.error('Failed to play session audio:', err);
       setAudioMessage((prev) => ({
         ...prev,
-        [session.id]: 'אירעה שגיאה בטעינת ההקלטה.',
+        [session.id]: 'ההקלטה לא נטענה. כדאי לבדוק את החיבור לאינטרנט ולנסות שוב.',
       }));
     }
   };
@@ -138,11 +141,11 @@ export function SessionsScreen({
 
   const handleDownloadAudio = async (session: StorySession) => {
     try {
-      const blob = await getAudioBlob(session.id);
+      const blob = await getRecording(session);
       if (!blob || blob.size === 0) {
         setAudioMessage((prev) => ({
           ...prev,
-          [session.id]: 'לא נמצאה הקלטה להורדה לשיחה זו.',
+          [session.id]: 'אין הקלטה של השיחה הזאת.',
         }));
         return;
       }
@@ -150,376 +153,236 @@ export function SessionsScreen({
       const preferred = sanitizeFilenamePart(
         session.grandparentPreferredName || setup.preferredName || 'story'
       );
-      triggerBlobDownload(`stories-${preferred}-session-${n}.webm`, blob);
+      triggerBlobDownload(`stories-${preferred}-session-${n}.${audioExtension(blob.type)}`, blob);
     } catch (err) {
       console.error('Failed to download audio:', err);
       setAudioMessage((prev) => ({
         ...prev,
-        [session.id]: 'אירעה שגיאה בהורדת ההקלטה.',
+        [session.id]: 'ההקלטה לא ירדה. כדאי לבדוק את החיבור לאינטרנט ולנסות שוב.',
       }));
     }
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-5 py-8 md:py-12">
-      <div
-        className="flex flex-col sm:flex-row sm:items-end justify-between gap-6 pb-6 mb-8 border-b"
-        style={{ borderColor: 'var(--border-hairline)' }}
-      >
-        <div>
-          <h1 className="text-3xl md:text-4xl font-bold mb-2">שיחות קודמות</h1>
-          <p className="text-base" style={{ color: 'var(--text-secondary)' }}>
-            צפייה בתמלולים, סיכומים, הקלטות והורדה כקובץ Markdown אחד עבור ספר המשפחה. חלקים פרטיים לעולם לא נכללים בקובץ ההורדה.
-          </p>
+    <main className="mx-auto max-w-5xl px-5 pt-10 pb-20">
+      <div className="grid items-end gap-x-12 gap-y-6 pb-10 sm:grid-cols-[1fr_16rem]">
+        <div className="space-y-4">
+          <h1 className="text-4xl font-bold">שיחות קודמות</h1>
+          {sortedSessions.length > 0 ? (
+            <>
+              <p className="max-w-[56ch] text-ink-soft">
+                הקובץ לספר כולל את כל השיחות, בלי החלקים שביקשו לא לכתוב.
+              </p>
+              <button
+                type="button"
+                onClick={handleDownloadAll}
+                className="min-h-13 rounded-xl bg-cloth px-6 font-bold text-on-cloth hover:bg-cloth-deep"
+              >
+                להוריד את הקובץ לספר
+              </button>
+            </>
+          ) : (
+            <p className="max-w-[56ch] text-ink-soft">
+              עוד אין שיחות. אחרי השיחה הראשונה יופיעו כאן ההקלטה, הסיכום והמילים שנאמרו.
+            </p>
+          )}
         </div>
-
-        {sortedSessions.length > 0 && (
-          <button
-            type="button"
-            onClick={handleDownloadAll}
-            className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl text-base font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-            style={{
-              backgroundColor: 'var(--accent-primary)',
-              color: 'var(--accent-primary-text)',
-            }}
-          >
-            <Download className="w-5 h-5 shrink-0" aria-hidden="true" />
-            <span>הורדת כל השיחות בקובץ אחד</span>
-          </button>
-        )}
+        <BookBlock sessions={sessions} className="w-full max-w-64" />
       </div>
 
-      {sortedSessions.length === 0 ? (
-        <div
-          className="rounded-xl border p-12 text-center"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-hairline)',
-          }}
-        >
-          <p className="text-xl font-semibold mb-2">עדיין לא נשמרו שיחות</p>
-          <p className="text-base" style={{ color: 'var(--text-secondary)' }}>
-            לאחר השיחה הראשונה במסך ״שיחה״, היא תופיע כאן אוטומטית עם ההקלטה, הסיכום והתמלול.
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-6">
-          {sortedSessions.map((session) => {
-            const sessionNumber = sessionNumberMap.get(session.id) || 1;
-            const isPlaying = playingId === session.id;
-            const isTranscriptOpen = expandedTranscriptId === session.id;
-            const isConfirmingDelete = confirmDeleteId === session.id;
-            const privateCount = session.transcript.filter((t) => t.isPrivate).length;
+      {sortedSessions.map((session) => {
+        const sessionNumber = sessionNumberMap.get(session.id) || 1;
+        const isPlaying = playingId === session.id;
+        const privateCount = session.transcript.filter((t) => t.isPrivate).length;
+        const speakerName =
+          session.grandparentPreferredName || setup.preferredName || 'סבא או סבתא';
+        const canSummarize =
+          session.transcript.length > 0 &&
+          (session.summaryStatus === 'error' || session.summaryStatus === 'pending');
 
-            return (
-              <article
-                key={session.id}
-                className="rounded-xl border p-6 space-y-5"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-hairline)',
-                }}
-              >
-                {/* Header row: clean unboxed metadata */}
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="space-y-1">
-                    <h2 className="text-2xl font-bold">שיחה {sessionNumber}</h2>
-                    <div
-                      className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm tabular-nums"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      <span>{session.dateLabel}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{session.startTimeLabel}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{formatDuration(session.durationSeconds)}</span>
-                      {session.status === 'in_progress' && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span style={{ color: 'var(--danger-text)' }}>נקטעה באמצע</span>
-                        </>
-                      )}
-                      {privateCount > 0 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1">
-                            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{privateCount} קטעים פרטיים</span>
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  </div>
+        return (
+          <article
+            key={session.id}
+            className="grid gap-x-12 gap-y-6 border-t border-rule py-10 lg:grid-cols-[15rem_1fr]"
+          >
+            <div className="space-y-1">
+              <h2 className="text-2xl font-bold">שיחה {sessionNumber}</h2>
+              <p className="text-base text-ink-soft">
+                {DATE_FORMAT.format(new Date(session.startedAt))}
+              </p>
+              <p className="text-base text-ink-soft">
+                בשעה {session.startTimeLabel}, {formatDuration(session.durationSeconds)}
+              </p>
+              {session.status === 'in_progress' && (
+                <p className="text-base font-semibold text-alert">השיחה נקטעה באמצע</p>
+              )}
+            </div>
 
-                  {/* Delete control with inline confirmation (no window.confirm) */}
-                  <div>
-                    {isConfirmingDelete ? (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (isPlaying) stopAudio();
-                            onDeleteSession(session.id);
-                            setConfirmDeleteId(null);
-                          }}
-                          className="px-3 py-1.5 rounded-lg text-sm font-semibold cursor-pointer border"
-                          style={{
-                            backgroundColor: 'var(--danger-bg)',
-                            borderColor: 'var(--danger-border)',
-                            color: 'var(--danger-text)',
-                          }}
-                        >
-                          אישור מחיקה
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="px-3 py-1.5 rounded-lg text-sm font-semibold cursor-pointer border"
-                          style={{
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'var(--border-hairline)',
-                            color: 'var(--text-secondary)',
-                          }}
-                        >
-                          ביטול
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(session.id)}
-                        aria-label={`מחיקת שיחה ${sessionNumber}`}
-                        className="p-2 rounded-lg border cursor-pointer"
-                        style={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border-hairline)',
-                          color: 'var(--text-secondary)',
-                        }}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Summary */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-base font-bold">סיכום</h3>
-                    {(session.summaryStatus === 'error' ||
-                      (session.summaryStatus === 'pending' && session.transcript.length > 0)) && (
-                      <button
-                        type="button"
-                        onClick={() => onRetrySummary(session)}
-                        className="inline-flex items-center gap-1.5 text-sm font-semibold cursor-pointer"
-                        style={{ color: 'var(--accent-primary)' }}
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>יצירת סיכום</span>
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-base leading-relaxed" style={{ color: 'var(--text-primary)' }}>
-                    {session.summaryStatus === 'loading'
-                      ? 'מכין סיכום קצר מהשיחה...'
-                      : session.summary.trim()
-                        ? session.summary
-                        : session.summaryStatus === 'error'
-                          ? 'לא הצלחנו ליצור סיכום כרגע. אפשר לנסות שוב בלחיצה למעלה.'
-                          : 'עדיין לא נוצר סיכום.'}
-                  </p>
-                </div>
-
-                {/* Topics & Family gaps */}
-                {(session.topics.length > 0 || session.gaps.length > 0) && (
-                  <div
-                    className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t"
-                    style={{ borderColor: 'var(--border-hairline)' }}
-                  >
-                    {session.topics.length > 0 && (
-                      <div className="space-y-2">
-                        <h3 className="text-base font-bold">נושאים שעלו</h3>
-                        <ul className="space-y-1.5 text-sm" style={{ color: 'var(--text-primary)' }}>
-                          {session.topics.map((t, idx) => (
-                            <li key={idx}>
-                              <span className="font-semibold">{t.topic}</span>
-                              {t.summary ? `: ${t.summary}` : ''}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-
-                    {session.gaps.length > 0 && (
-                      <div className="space-y-2">
-                        <h3 className="text-base font-bold">שאלות פתוחות למשפחה</h3>
-                        <ul className="space-y-1.5 text-sm" style={{ color: 'var(--text-primary)' }}>
-                          {session.gaps.map((g, idx) => (
-                            <li key={idx}>• {g.question}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Technical errors (only for family/team, never shown to grandparent) */}
-                {session.errors.length > 0 && (
-                  <div
-                    className="rounded-lg border p-4 space-y-1.5 text-sm"
-                    style={{
-                      backgroundColor: 'var(--danger-bg)',
-                      borderColor: 'var(--danger-border)',
-                      color: 'var(--danger-text)',
-                    }}
-                  >
-                    <p className="font-bold">שגיאות טכניות ({session.errors.length})</p>
-                    <ul className="space-y-1 tabular-nums">
-                      {session.errors.map((err, idx) => (
-                        <li key={idx} dir="ltr" className="text-right">
-                          {err.time} {err.context ? `[${err.context}]` : ''} {err.message}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {/* Action buttons */}
-                <div
-                  className="flex flex-wrap items-center gap-3 pt-4 border-t"
-                  style={{ borderColor: 'var(--border-hairline)' }}
-                >
+            <div className="max-w-[65ch] space-y-6">
+              <div className="space-y-2">
+                <p className="text-xl leading-relaxed">
+                  {session.summaryStatus === 'loading'
+                    ? 'מכינים סיכום קצר.'
+                    : session.summary.trim()
+                      ? session.summary
+                      : session.summaryStatus === 'error'
+                        ? 'הסיכום לא נוצר. השיחה עצמה שמורה.'
+                        : 'עוד אין סיכום לשיחה הזאת.'}
+                </p>
+                {canSummarize && (
                   <button
                     type="button"
-                    onClick={() => handlePlayToggle(session)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border text-sm font-semibold cursor-pointer whitespace-nowrap shrink-0"
-                    style={{
-                      backgroundColor: isPlaying ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                      borderColor: isPlaying ? 'var(--accent-primary)' : 'var(--border-hairline)',
-                      color: 'var(--text-primary)',
-                    }}
+                    onClick={() => onRetrySummary(session)}
+                    className={QUIET_BUTTON}
                   >
-                    {isPlaying ? (
-                      <Pause className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    )}
-                    <span>{isPlaying ? 'עצירת השמעה' : 'השמעת הקלטה'}</span>
+                    ליצור סיכום
                   </button>
+                )}
+              </div>
 
+              {session.gaps.length > 0 && (
+                <div className="space-y-2">
+                  <h3 className="font-bold">מה המשפחה יכולה להשלים</h3>
+                  <ul className="list-disc space-y-1 ps-6">
+                    {session.gaps.map((g, idx) => (
+                      <li key={idx}>{g.question}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {session.topics.length > 0 && (
+                <div className="space-y-2">
+                  <h3 className="font-bold">על מה דיברו</h3>
+                  <ul className="list-disc space-y-1 ps-6">
+                    {session.topics.map((t, idx) => (
+                      <li key={idx}>
+                        {t.topic}
+                        {t.summary ? `: ${t.summary}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div>
+                <button
+                  type="button"
+                  onClick={() => void handlePlayToggle(session)}
+                  className="min-h-13 rounded-xl border-2 border-cloth px-6 font-bold text-cloth hover:bg-page-tint"
+                >
+                  {isPlaying ? 'לעצור את ההקלטה' : 'לשמוע את ההקלטה'}
+                </button>
+              </div>
+
+              {audioMessage[session.id] && (
+                <p role="status" className="font-semibold text-alert">
+                  {audioMessage[session.id]}
+                </p>
+              )}
+
+              {session.transcript.length > 0 && (
+                <details className="group">
+                  <summary className={`${QUIET_BUTTON} inline-flex list-none items-center`}>
+                    <span className="group-open:hidden">לקרוא את השיחה</span>
+                    <span className="hidden group-open:inline">לסגור את השיחה</span>
+                  </summary>
+                  <div className="space-y-5 pt-4">
+                    {privateCount > 0 && (
+                      <p className="text-base text-ink-soft">
+                        החלקים על הרקע הצבעוני פרטיים. הם לא נכנסים לקובץ לספר, אבל נשמעים בהקלטה.
+                      </p>
+                    )}
+                    {session.transcript.map((turn) => {
+                      const interviewer = turn.speakerRole === 'interviewer';
+                      return (
+                        <div
+                          key={turn.id}
+                          className={turn.isPrivate ? 'rounded-lg bg-private p-4' : undefined}
+                        >
+                          <p className="text-base font-semibold text-ink-soft">
+                            {interviewer ? 'המראיין' : speakerName}
+                            {turn.isPrivate ? ' (פרטי)' : ''}
+                          </p>
+                          <p className={interviewer ? 'text-ink-soft' : undefined}>
+                            {cleanTranscriptText(turn.text)}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </details>
+              )}
+
+              {confirmDeleteId === session.id ? (
+                <div className="space-y-3">
+                  <p>השיחה וההקלטה יימחקו, ואי אפשר לשחזר אותן.</p>
+                  <div className="flex flex-wrap gap-4">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isPlaying) stopAudio();
+                        onDeleteSession(session.id);
+                        setConfirmDeleteId(null);
+                      }}
+                      className="min-h-13 rounded-xl bg-alert px-6 font-bold text-white"
+                    >
+                      למחוק את שיחה {sessionNumber}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="min-h-13 rounded-xl px-6 font-semibold hover:bg-page-tint"
+                    >
+                      לא למחוק
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-x-8 gap-y-1">
                   <button
                     type="button"
                     onClick={() => handleDownloadSingle(session)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border text-sm font-semibold cursor-pointer whitespace-nowrap shrink-0"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-hairline)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className={QUIET_BUTTON}
                   >
-                    <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>הורדת שיחה זו (.md)</span>
+                    להוריד את הטקסט
                   </button>
-
                   <button
                     type="button"
                     onClick={() => void handleDownloadAudio(session)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border text-sm font-semibold cursor-pointer whitespace-nowrap shrink-0"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-hairline)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className={QUIET_BUTTON}
                   >
-                    <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>הורדת הקלטה (.webm)</span>
+                    להוריד את ההקלטה
                   </button>
-
                   <button
                     type="button"
-                    onClick={() =>
-                      setExpandedTranscriptId(isTranscriptOpen ? null : session.id)
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-2.5 text-sm font-semibold cursor-pointer whitespace-nowrap shrink-0 mr-auto"
-                    style={{ color: 'var(--text-secondary)' }}
+                    onClick={() => setConfirmDeleteId(session.id)}
+                    className="min-h-12 font-semibold text-alert underline decoration-1 underline-offset-6 hover:decoration-2"
                   >
-                    <span>{isTranscriptOpen ? 'הסתרת תמלול' : 'הצגת תמלול'}</span>
-                    {isTranscriptOpen ? (
-                      <ChevronUp className="w-4 h-4" aria-hidden="true" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4" aria-hidden="true" />
-                    )}
+                    למחוק את השיחה
                   </button>
                 </div>
+              )}
 
-                {audioMessage[session.id] && (
-                  <p className="text-sm" style={{ color: 'var(--danger-text)' }}>
-                    {audioMessage[session.id]}
-                  </p>
-                )}
-
-                {/* In-app transcript preview (includes private turns marked clearly) */}
-                {isTranscriptOpen && (
-                  <div
-                    className="rounded-lg border p-5 space-y-4 mt-2"
-                    style={{
-                      backgroundColor: 'var(--bg-surface-soft)',
-                      borderColor: 'var(--border-hairline)',
-                    }}
-                  >
-                    {session.transcript.length === 0 ? (
-                      <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                        אין תמלול שמור לשיחה זו.
-                      </p>
-                    ) : (
-                      session.transcript.map((turn) => {
-                        const speakerLabel =
-                          turn.speakerRole === 'interviewer'
-                            ? 'מראיין'
-                            : session.grandparentPreferredName || setup.preferredName || 'סבא/סבתא';
-                        const cleaned = cleanTranscriptText(turn.text);
-                        return (
-                          <div
-                            key={turn.id}
-                            className={`text-base leading-relaxed ${
-                              turn.isPrivate ? 'rounded-lg border p-3' : ''
-                            }`}
-                            style={
-                              turn.isPrivate
-                                ? {
-                                    backgroundColor: 'var(--private-bg)',
-                                    borderColor: 'var(--private-border)',
-                                  }
-                                : undefined
-                            }
-                          >
-                            <div className="flex flex-wrap items-center gap-2 text-sm mb-0.5">
-                              <span className="font-bold">{speakerLabel}</span>
-                              <span className="tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                                {turn.time}
-                              </span>
-                              {turn.isPrivate && (
-                                <span
-                                  className="inline-flex items-center gap-1 font-semibold"
-                                  style={{ color: 'var(--text-secondary)' }}
-                                >
-                                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                                  <span>חלק פרטי — לא ייכלל בקובץ ההורדה</span>
-                                </span>
-                              )}
-                            </div>
-                            <p>{cleaned}</p>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      )}
-    </div>
+              {/* For the team only. The grandparent never opens this screen. */}
+              {session.errors.length > 0 && (
+                <details>
+                  <summary className="inline-flex min-h-12 list-none items-center text-base text-ink-soft underline decoration-1 underline-offset-6">
+                    פרטים טכניים לצוות
+                  </summary>
+                  <ul dir="ltr" className="space-y-1 pt-2 text-start text-base break-words">
+                    {session.errors.map((err, idx) => (
+                      <li key={idx}>
+                        {err.time} {err.context ? `[${err.context}]` : ''} {err.message}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </div>
+          </article>
+        );
+      })}
+    </main>
   );
 }

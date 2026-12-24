@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { setupFingerprint } from './cloud/rows';
+import { useFamilyCloud } from './cloud/useFamilyCloud';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FamilySetupScreen } from './components/FamilySetupScreen';
 import { SessionsScreen } from './components/SessionsScreen';
 import { TalkScreen } from './components/TalkScreen';
 import {
+  clearFamilyFromDevice,
   deleteAudioBlob,
   isSetupComplete,
   loadAccessibilityPrefs,
@@ -18,14 +21,13 @@ import type { AccessibilityPrefs, AppTab, FamilySetup, StorySession, TextSizeLev
 
 const TEXT_SIZE_PX: Record<TextSizeLevel, string> = {
   normal: '24px',
-  large: '28px',
-  xlarge: '32px',
+  large: '30px',
+  xlarge: '36px',
 };
 
-const TABS: { id: AppTab; label: string }[] = [
-  { id: 'setup', label: 'הגדרות משפחה' },
-  { id: 'talk', label: 'שיחה' },
+const FAMILY_TABS: { id: AppTab; label: string }[] = [
   { id: 'sessions', label: 'שיחות קודמות' },
+  { id: 'setup', label: 'הגדרות משפחה' },
 ];
 
 function AppContent() {
@@ -47,9 +49,31 @@ function AppContent() {
     saveAccessibilityPrefs(prefs);
   }, [prefs]);
 
+  // Changes only when details arrive from the account, so the form is rebuilt with them.
+  const [setupVersion, setSetupVersion] = useState(0);
+  const setupRef = useRef(setup);
+  setupRef.current = setup;
+
+  const reloadFromDevice = useCallback(() => {
+    const stored = loadFamilySetup();
+    if (setupFingerprint(stored) !== setupFingerprint(setupRef.current)) {
+      setSetup(stored);
+      setSetupVersion((v) => v + 1);
+    }
+    setSessions(loadSessions());
+  }, []);
+  const cloud = useFamilyCloud(isTalking, reloadFromDevice);
+
   const handleSaveSetup = (next: FamilySetup) => {
     setSetup(next);
     saveFamilySetup(next);
+    cloud.saveSoon();
+  };
+
+  const handleDeleteEverything = async () => {
+    await cloud.deleteOnline();
+    await clearFamilyFromDevice();
+    reloadFromDevice();
   };
 
   const handleSessionUpdate = (updated: StorySession) => {
@@ -77,6 +101,7 @@ function AppContent() {
       };
       upsertSession(readySession);
       handleSessionUpdate(readySession);
+      cloud.saveSoon();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error('[SabaSavtaStories] Summary generation failed:', msg);
@@ -100,6 +125,7 @@ function AppContent() {
   const handleSessionCompleted = (completed: StorySession) => {
     upsertSession(completed);
     handleSessionUpdate(completed);
+    cloud.saveSoon();
     if (completed.transcript.some((t) => !t.isPrivate && t.text.trim())) {
       void runSummarization(completed);
     }
@@ -108,78 +134,92 @@ function AppContent() {
   const handleDeleteSession = (sessionId: string) => {
     const next = removeSessionRecord(sessionId);
     setSessions(next);
+    cloud.noteDeleted(sessionId);
     void deleteAudioBlob(sessionId).catch((err) => {
       console.error('Failed to delete audio blob:', err);
     });
   };
 
-  return (
-    <div
-      className="min-h-screen flex flex-col"
-      style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
-    >
-      {/* Navigation wraps to its own row on phones so no tab is cut off */}
-      {!isTalking && (
-        <header
-          className="sticky top-0 z-20 border-b"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-hairline)',
-          }}
-        >
-          <div className="max-w-5xl mx-auto px-4 md:px-6 py-2 flex flex-wrap items-center justify-between gap-x-8">
-            <div className="font-display text-lg md:text-xl font-bold whitespace-nowrap shrink-0">
-              סיפורי סבא וסבתא (בטא)
-            </div>
-
-            <nav aria-label="ניווט ראשי" className="flex items-center gap-1 sm:gap-5">
-              {TABS.map((tab) => {
-                const active = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className="min-h-11 px-2 py-2 text-base font-semibold whitespace-nowrap shrink-0 cursor-pointer border-b-2 transition-colors"
-                    style={{
-                      borderColor: active ? 'var(--accent-primary)' : 'transparent',
-                      color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
-                    }}
-                    aria-current={active ? 'page' : undefined}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </nav>
-          </div>
-        </header>
-      )}
-
-      <div className="flex-1">
-        {activeTab === 'setup' && (
-          <FamilySetupScreen initialSetup={setup} onSave={handleSaveSetup} />
+  if (activeTab === 'talk') {
+    return (
+      <div className="on-cloth flex min-h-dvh flex-col bg-cloth text-on-cloth">
+        {/* One quiet way out, hidden while talking: leaving the screen ends the conversation */}
+        {!isTalking && (
+          <header className="flex justify-end px-6 pt-3">
+            <button
+              type="button"
+              onClick={() => setActiveTab('sessions')}
+              className="min-h-14 text-[24px] font-semibold text-on-cloth-soft underline decoration-2 underline-offset-8"
+            >
+              לאזור המשפחה
+            </button>
+          </header>
         )}
-        {activeTab === 'talk' && (
-          <TalkScreen
-            setup={setup}
-            sessions={sessions}
-            prefs={prefs}
-            onPrefsChange={setPrefs}
-            onSessionUpdate={handleSessionUpdate}
-            onSessionCompleted={handleSessionCompleted}
-            onLiveChange={setIsTalking}
-          />
-        )}
-        {activeTab === 'sessions' && (
-          <SessionsScreen
-            setup={setup}
-            sessions={sessions}
-            onDeleteSession={handleDeleteSession}
-            onRetrySummary={(s) => void runSummarization(s)}
-          />
-        )}
+        <TalkScreen
+          setup={setup}
+          sessions={sessions}
+          prefs={prefs}
+          onPrefsChange={setPrefs}
+          onSessionUpdate={handleSessionUpdate}
+          onSessionCompleted={handleSessionCompleted}
+          onSessionDiscarded={(id) => setSessions((prev) => prev.filter((s) => s.id !== id))}
+          onLiveChange={setIsTalking}
+        />
       </div>
+    );
+  }
+
+  return (
+    <div className="min-h-dvh bg-page text-ink">
+      <header className="border-b border-rule">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-x-8 gap-y-2 px-5 py-3">
+          <nav aria-label="אזור המשפחה" className="flex gap-6">
+            {FAMILY_TABS.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`min-h-12 border-b-3 font-semibold ${
+                    active
+                      ? 'border-cloth text-ink'
+                      : 'border-transparent text-ink-soft hover:text-ink'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
+          <button
+            type="button"
+            onClick={() => setActiveTab('talk')}
+            className="min-h-12 rounded-xl bg-cloth px-5 font-semibold text-on-cloth hover:bg-cloth-deep"
+          >
+            למסך השיחה
+          </button>
+        </div>
+      </header>
+
+      {activeTab === 'setup' ? (
+        <FamilySetupScreen
+          key={setupVersion}
+          initialSetup={setup}
+          onSave={handleSaveSetup}
+          cloud={cloud}
+          onDeleteEverything={handleDeleteEverything}
+        />
+      ) : (
+        <SessionsScreen
+          setup={setup}
+          sessions={sessions}
+          getRecording={cloud.getRecording}
+          onDeleteSession={handleDeleteSession}
+          onRetrySummary={(s) => void runSummarization(s)}
+        />
+      )}
     </div>
   );
 }

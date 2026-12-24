@@ -1,6 +1,6 @@
 import { DEFAULT_LANGUAGE, DEFAULT_VOICE_NAME } from '../config';
 import { buildSystemInstruction } from '../promptTemplate';
-import { saveAudioBlob, upsertSession } from '../storage';
+import { removeSessionRecord, saveAudioBlob, upsertSession } from '../storage';
 import type { FamilySetup, StorySession, TranscriptTurn } from '../types';
 import { markLastPartPrivate } from './privacy';
 import {
@@ -18,6 +18,14 @@ const HARD_LIMIT_SECONDS = 40 * 60;
 const MAX_RECONNECT_ATTEMPTS = 5;
 const GOODBYE_MAX_WAIT_MS = 25_000;
 const AUDIO_SNAPSHOT_INTERVAL_MS = 15_000;
+/** Clear for speech, and 40 minutes stay near 15 MB. */
+const RECORDING_BITS_PER_SECOND = 48_000;
+/** After this many failed attempts the old connection's memory is given up for a fresh start. */
+const RESUME_ATTEMPTS = 2;
+/** A note to the interviewer makes it speak, so it waits for a real pause in the talk. */
+const NOTE_PAUSE_MS = 4_000;
+const NOTE_MAX_WAIT_MS = 90_000;
+const RECAP_MAX_CHARS = 6_000;
 
 function nowTimeStr(): string {
   const d = new Date();
@@ -76,9 +84,18 @@ interface ServerBridgeMessage {
   calls?: ServerToolCallItem[];
 }
 
+export interface VoiceState {
+  /** Who is heard now, or that the connection is being restored. */
+  phase: 'listening' | 'speaking' | 'reconnecting';
+  /** Loudness of that voice right now, 0 to 1. */
+  level: number;
+}
+
 export interface LiveSessionCallbacks {
   onSessionUpdate: (session: StorySession) => void;
   onSessionEnded: (session: StorySession) => void;
+  /** The conversation never started, so there is nothing to keep. */
+  onSessionDiscarded: (sessionId: string) => void;
   onFatalError: (session: StorySession | null, technicalMessage: string) => void;
 }
 
@@ -111,6 +128,10 @@ export class StoryLiveController {
   private lastActivityMs = Date.now();
   private silenceNoticeSent = false;
   private sentMinuteMarks = new Set<number>();
+  private pendingNote: { text: string; sinceMs: number } | null = null;
+  private micLevel = 0;
+  private outputMeter: AnalyserNode | null = null;
+  private wakeLock: WakeLockSentinel | null = null;
   private sentClosingAt38 = false;
   private hitHardLimit = false;
   private pendingEnd = false;
@@ -180,7 +201,38 @@ export class StoryLiveController {
     }
   }
 
+  /** Read on every frame by the talk screen. */
+  getVoiceState(): VoiceState {
+    if (!this.wsReady) return { phase: 'reconnecting', level: 0 };
+    if (this.activeSources.size > 0 && this.outputMeter) {
+      const samples = new Float32Array(this.outputMeter.fftSize);
+      this.outputMeter.getFloatTimeDomainData(samples);
+      return { phase: 'speaking', level: Math.min(1, computeRms(samples) * 5) };
+    }
+    return { phase: 'listening', level: Math.min(1, this.micLevel * 8) };
+  }
+
   async start(): Promise<void> {
+    try {
+      await this.open();
+    } catch (err) {
+      // Nothing was said yet: close the microphone and leave no empty conversation behind.
+      this.isEnding = true;
+      this.wsReady = false;
+      try {
+        this.ws?.close();
+        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') this.mediaRecorder.stop();
+      } catch {
+        // ignore cleanup errors
+      }
+      await this.releaseDevices();
+      removeSessionRecord(this.session.id);
+      this.callbacks.onSessionDiscarded(this.session.id);
+      throw err;
+    }
+  }
+
+  private async open(): Promise<void> {
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Microphone access (getUserMedia) is not supported in this browser.');
     }
@@ -210,6 +262,10 @@ export class StoryLiveController {
     this.modelOutputGain.gain.value = 1;
     this.modelOutputGain.connect(this.outputAudioCtx.destination);
 
+    this.outputMeter = this.outputAudioCtx.createAnalyser();
+    this.outputMeter.fftSize = 512;
+    this.modelOutputGain.connect(this.outputMeter);
+
     this.mixedDest = this.outputAudioCtx.createMediaStreamDestination();
     this.modelOutputGain.connect(this.mixedDest);
 
@@ -235,7 +291,20 @@ export class StoryLiveController {
 
     // 6. Start silent timers & periodic audio snapshot
     this.startTimers();
+
+    // 7. Keep the screen on: a phone that locks would cut the conversation off
+    await this.keepScreenOn();
+    document.addEventListener('visibilitychange', this.keepScreenOn);
   }
+
+  private keepScreenOn = async (): Promise<void> => {
+    if (this.isEnding || document.visibilityState !== 'visible' || !navigator.wakeLock) return;
+    try {
+      this.wakeLock = await navigator.wakeLock.request('screen');
+    } catch {
+      // Refused on low battery. The conversation works without it.
+    }
+  };
 
   private startRecording(): void {
     if (!this.mixedDest || typeof MediaRecorder === 'undefined') {
@@ -245,10 +314,11 @@ export class StoryLiveController {
 
     try {
       const mimeType = pickSupportedAudioMimeType();
-      this.recordedMimeType = mimeType || 'audio/webm';
-      const recorder = mimeType
-        ? new MediaRecorder(this.mixedDest.stream, { mimeType })
-        : new MediaRecorder(this.mixedDest.stream);
+      const recorder = new MediaRecorder(this.mixedDest.stream, {
+        ...(mimeType ? { mimeType } : {}),
+        audioBitsPerSecond: RECORDING_BITS_PER_SECOND,
+      });
+      this.recordedMimeType = recorder.mimeType || mimeType || 'audio/webm';
 
       this.recordedChunks = [];
       recorder.ondataavailable = (ev) => {
@@ -310,6 +380,7 @@ export class StoryLiveController {
 
       // Detect speech energy to reset silence timer cleanly
       const rms = computeRms(inputData);
+      this.micLevel = rms;
       if (rms > 0.018) {
         this.lastActivityMs = Date.now();
         this.silenceNoticeSent = false;
@@ -328,7 +399,8 @@ export class StoryLiveController {
   private connectLiveBridge(isResume: boolean): Promise<void> {
     if (this.isEnding) return Promise.resolve();
 
-    const systemInstruction = buildSystemInstruction(this.setup, this.previousSessions);
+    let systemInstruction = buildSystemInstruction(this.setup, this.previousSessions);
+    if (this.hasGreeted && !isResume) systemInstruction += this.recapForFreshConnection();
     const languageCode = this.setup.startLanguage.trim() || DEFAULT_LANGUAGE;
     const voiceName = this.setup.voiceName.trim() || DEFAULT_VOICE_NAME;
 
@@ -363,6 +435,8 @@ export class StoryLiveController {
       };
 
       ws.onmessage = (event) => {
+        // Last words of a connection that was already replaced.
+        if (this.ws !== ws) return;
         let msg: ServerBridgeMessage;
         try {
           msg = JSON.parse(String(event.data)) as ServerBridgeMessage;
@@ -372,12 +446,15 @@ export class StoryLiveController {
 
         if (msg.type === 'connected') {
           this.wsReady = true;
-          this.reconnectAttempts = 0;
           this.isReconnecting = false;
 
           if (!this.hasGreeted) {
             this.hasGreeted = true;
-            this.sendSilentAppMessage('[APP] The conversation has started. Please greet them now.');
+            this.sendAppNote('[APP] The conversation has started. Please greet them now.');
+          } else if (!isResume) {
+            this.sendAppNote(
+              '[APP] The connection dropped for a moment. Do not greet again. In one short sentence, warmly invite them to go on from where they were.'
+            );
           }
 
           if (!settled) {
@@ -460,6 +537,7 @@ export class StoryLiveController {
           }
           this.ws = null;
         }
+        if (this.reconnectAttempts > RESUME_ATTEMPTS) this.resumptionHandle = undefined;
         await this.connectLiveBridge(Boolean(this.resumptionHandle));
       } catch (err) {
         this.isReconnecting = false;
@@ -469,9 +547,33 @@ export class StoryLiveController {
     }, delayMs);
   }
 
-  private sendSilentAppMessage(text: string): void {
+  /** The interviewer answers a note out loud, right away. */
+  private sendAppNote(text: string): void {
     if (!this.wsReady || this.isEnding) return;
     this.sendWs({ type: 'clientContent', text });
+  }
+
+  /** Holds a note until nobody is speaking, so it never cuts into a story. */
+  private queueAppNote(text: string): void {
+    this.pendingNote = { text, sinceMs: Date.now() };
+  }
+
+  private deliverQueuedNote(now: number): void {
+    if (!this.pendingNote || !this.wsReady || this.activeSources.size > 0) return;
+    const quiet = now - this.lastActivityMs >= NOTE_PAUSE_MS;
+    if (!quiet && now - this.pendingNote.sinceMs < NOTE_MAX_WAIT_MS) return;
+    this.sendAppNote(this.pendingNote.text);
+    this.pendingNote = null;
+  }
+
+  /** What was said so far today, for a connection that remembers nothing. Private parts stay out. */
+  private recapForFreshConnection(): string {
+    const lines = this.session.transcript
+      .filter((t) => !t.isPrivate && t.text.trim())
+      .map((t) => `${t.speakerRole === 'interviewer' ? 'You' : 'They'}: ${t.text.trim()}`)
+      .join('\n');
+    if (!lines) return '';
+    return `\n\n# EARLIER IN THIS CONVERSATION\nYou already greeted them. Continue, do not start over.\n${lines.slice(-RECAP_MAX_CHARS)}`;
   }
 
   private handleServerMessage(msg: ServerBridgeMessage): void {
@@ -510,6 +612,8 @@ export class StoryLiveController {
     if (msg.type === 'audio' && msg.data) {
       this.lastActivityMs = Date.now();
       this.silenceNoticeSent = false;
+      // Only a connection that really talks counts as restored.
+      this.reconnectAttempts = 0;
       this.enqueueModelAudio(msg.data);
       return;
     }
@@ -547,6 +651,7 @@ export class StoryLiveController {
         this.finishAfterDrain();
         return;
       }
+      this.wsReady = false;
       this.logError(
         `Upstream Live session closed (${msg.reason || msg.code || 'unknown'}). Reconnecting quietly.`,
         'live-upstream-close'
@@ -645,7 +750,8 @@ export class StoryLiveController {
     }
 
     const samples = pcm16Base64ToFloat32(base64);
-    if (samples.length === 0) return;
+    // The model may open a turn with a tiny all-zero chunk, which would only add a click.
+    if (samples.length <= 2 && samples.every((v) => v === 0)) return;
 
     const buffer = ctx.createBuffer(1, samples.length, OUTPUT_SAMPLE_RATE);
     buffer.getChannelData(0).set(samples);
@@ -693,23 +799,20 @@ export class StoryLiveController {
       const elapsedSeconds = Math.floor((now - this.startedMs) / 1000);
       const elapsedMinutes = Math.floor(elapsedSeconds / 60);
 
-      if (elapsedMinutes >= 5 && elapsedMinutes % 5 === 0 && elapsedMinutes < 38) {
-        if (!this.sentMinuteMarks.has(elapsedMinutes)) {
-          this.sentMinuteMarks.add(elapsedMinutes);
-          if (elapsedMinutes === 20) {
-            this.sendSilentAppMessage(
-              '[APP] 20 minutes have passed. When it feels natural, gently offer to stop for today.'
-            );
-          } else {
-            this.sendSilentAppMessage(`[APP] ${elapsedMinutes} minutes have passed.`);
-          }
+      for (const mark of [20, 30]) {
+        if (elapsedMinutes >= mark && elapsedMinutes < 38 && !this.sentMinuteMarks.has(mark)) {
+          this.sentMinuteMarks.add(mark);
+          this.queueAppNote(
+            `[APP] ${mark} minutes have passed. Answer what they just said, then gently offer to stop for today.`
+          );
         }
       }
 
       if (elapsedMinutes >= 38 && !this.sentClosingAt38) {
         this.sentClosingAt38 = true;
-        this.sendSilentAppMessage('[APP] Please close the conversation warmly now.');
+        this.queueAppNote('[APP] Please close the conversation warmly now.');
       }
+      this.deliverQueuedNote(now);
 
       if (elapsedSeconds >= HARD_LIMIT_SECONDS && !this.hitHardLimit) {
         this.hitHardLimit = true;
@@ -717,7 +820,7 @@ export class StoryLiveController {
         this.pendingEndStartedMs = now;
         if (!this.sentClosingAt38) {
           this.sentClosingAt38 = true;
-          this.sendSilentAppMessage('[APP] Please close the conversation warmly now.');
+          this.sendAppNote('[APP] Please close the conversation warmly now.');
         }
         this.finishAfterDrain();
       }
@@ -729,7 +832,7 @@ export class StoryLiveController {
         now - this.lastActivityMs >= SILENCE_THRESHOLD_MS
       ) {
         this.silenceNoticeSent = true;
-        this.sendSilentAppMessage('[APP] They have been silent for a while.');
+        this.sendAppNote('[APP] They have been silent for a while.');
       }
     }, 1000);
 
@@ -759,6 +862,20 @@ export class StoryLiveController {
     };
 
     waitMs();
+  }
+
+  private async releaseDevices(): Promise<void> {
+    document.removeEventListener('visibilitychange', this.keepScreenOn);
+    try {
+      await this.wakeLock?.release();
+      this.processorNode?.disconnect();
+      this.micSource?.disconnect();
+      this.micStream?.getTracks().forEach((t) => t.stop());
+      await this.inputAudioCtx?.close();
+      await this.outputAudioCtx?.close();
+    } catch {
+      // ignore cleanup errors
+    }
   }
 
   async stopManual(): Promise<void> {
@@ -811,14 +928,12 @@ export class StoryLiveController {
 
     await this.snapshotAudioToIndexedDb();
 
-    try {
-      this.processorNode?.disconnect();
-      this.micSource?.disconnect();
-      this.micStream?.getTracks().forEach((t) => t.stop());
-      await this.inputAudioCtx?.close();
-      await this.outputAudioCtx?.close();
-    } catch {
-      // ignore cleanup errors
+    await this.releaseDevices();
+
+    if (!this.hasGreeted) {
+      removeSessionRecord(this.session.id);
+      this.callbacks.onSessionDiscarded(this.session.id);
+      return;
     }
 
     const endedAt = new Date().toISOString();
