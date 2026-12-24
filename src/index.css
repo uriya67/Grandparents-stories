@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #F8F5EE;
+  --bg-surface: #FFFFFF;
+  --bg-surface-soft: #F1ECE1;
+  --text-primary: #1F1C18;
+  --text-secondary: #534D44;
+  --border-hairline: #DDD5C7;
+  --accent-primary: #2F5241;
+  --accent-primary-hover: #244032;
+  --accent-primary-text: #FFFFFF;
+  --accent-soft: #E5ECE8;
+  --danger-bg: #FBECE9;
+  --danger-border: #D9A79F;
+  --danger-text: #7E2417;
+  --success-bg: #E6F0EA;
+  --success-text: #1F5137;
+  --private-bg: #F3EFE7;
+  --private-border: #CBBFA8;
+  --focus-ring: #2F5241;
+  --talk-font-size: 24px;
+}
+
+[data-contrast="high"] {
+  --bg-canvas: #FFFFFF;
+  --bg-surface: #FFFFFF;
+  --bg-surface-soft: #F2F2F2;
+  --text-primary: #000000;
+  --text-secondary: #1A1A1A;
+  --border-hairline: #000000;
+  --accent-primary: #0B3D26;
+  --accent-primary-hover: #062617;
+  --accent-primary-text: #FFFFFF;
+  --accent-soft: #E3EFE8;
+  --danger-bg: #FFF0F0;
+  --danger-border: #000000;
+  --danger-text: #7A0000;
+  --success-bg: #E6F5EA;
+  --success-text: #00421A;
+  --private-bg: #F5F5F5;
+  --private-border: #000000;
+  --focus-ring: #000000;
+}
+
+@layer base {
+  html {
+    direction: rtl;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: "Assistant", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-size: 16px;
+    line-height: 1.65;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: "Frank Ruhl Libre", Georgia, serif;
+    text-wrap: balance;
+  }
+
+  button, a, input, textarea, select {
+    outline-color: var(--focus-ring);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 3px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+.talk-prose {
+  font-size: var(--talk-font-size, 24px);
+  line-height: 1.6;
+}
+
+@keyframes gentle-breathe {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.16);
+    opacity: 0.18;
+  }
+}
+
+@keyframes gentle-breathe-inner {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+.animate-listen-outer {
+  animation: gentle-breathe 3.6s ease-in-out infinite;
+}
+
+.animate-listen-mid {
+  animation: gentle-breathe 3.6s ease-in-out 0.9s infinite;
+}
+
+.animate-listen-core {
+  animation: gentle-breathe-inner 3.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-listen-outer,
+  .animate-listen-mid,
+  .animate-listen-core {
+    animation: none;
+  }
+}

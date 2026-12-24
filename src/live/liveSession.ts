@@ -1,0 +1,865 @@
+import { DEFAULT_LANGUAGE, DEFAULT_VOICE_NAME } from '../config';
+import { buildSystemInstruction } from '../promptTemplate';
+import { saveAudioBlob, upsertSession } from '../storage';
+import type { FamilySetup, StorySession, TranscriptTurn } from '../types';
+import {
+  computeRms,
+  downsampleFloat32,
+  float32ToPcm16Base64,
+  pcm16Base64ToFloat32,
+  pickSupportedAudioMimeType,
+} from './audioUtils';
+
+const INPUT_SAMPLE_RATE = 16000;
+const OUTPUT_SAMPLE_RATE = 24000;
+const SILENCE_THRESHOLD_MS = 25_000;
+const HARD_LIMIT_SECONDS = 40 * 60;
+const MAX_RECONNECT_ATTEMPTS = 5;
+const GOODBYE_MAX_WAIT_MS = 25_000;
+const AUDIO_SNAPSHOT_INTERVAL_MS = 15_000;
+
+function nowTimeStr(): string {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function nowDateStr(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
+
+function formatClockSeconds(d: Date): string {
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(
+    2,
+    '0'
+  )}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+
+function mergeTranscriptFragment(existing: string, incoming: string): string {
+  if (!existing) return incoming.replace(/^\s+/, '');
+  if (!incoming) return existing;
+
+  const trimmedStart = incoming.replace(/^\s+/, '');
+  if (!trimmedStart) return existing;
+
+  if (/^[,.!?;:)\]]/.test(trimmedStart) || /\s$/.test(existing)) {
+    return existing + trimmedStart;
+  }
+  if (/^\s/.test(incoming)) {
+    return `${existing} ${trimmedStart}`;
+  }
+  return existing + incoming;
+}
+
+function getLiveWebSocketUrl(): string {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws/live`;
+}
+
+interface ServerToolCallItem {
+  id?: string;
+  name?: string;
+  args?: Record<string, unknown>;
+}
+
+interface ServerBridgeMessage {
+  type: string;
+  data?: string;
+  text?: string;
+  handle?: string;
+  message?: string;
+  code?: number;
+  reason?: string;
+  calls?: ServerToolCallItem[];
+}
+
+export interface LiveSessionCallbacks {
+  onSessionUpdate: (session: StorySession) => void;
+  onSessionEnded: (session: StorySession) => void;
+  onFatalError: (session: StorySession | null, technicalMessage: string) => void;
+}
+
+export class StoryLiveController {
+  private setup: FamilySetup;
+  private previousSessions: StorySession[];
+  private callbacks: LiveSessionCallbacks;
+
+  private session: StorySession;
+  private ws: WebSocket | null = null;
+  private wsReady = false;
+  private resumptionHandle: string | undefined = undefined;
+  private hasGreeted = false;
+
+  private inputAudioCtx: AudioContext | null = null;
+  private outputAudioCtx: AudioContext | null = null;
+  private micStream: MediaStream | null = null;
+  private micSource: MediaStreamAudioSourceNode | null = null;
+  private processorNode: ScriptProcessorNode | null = null;
+  private modelOutputGain: GainNode | null = null;
+  private mixedDest: MediaStreamAudioDestinationNode | null = null;
+  private mediaRecorder: MediaRecorder | null = null;
+  private recordedChunks: Blob[] = [];
+  private recordedMimeType = 'audio/webm';
+
+  private activeSources = new Set<AudioBufferSourceNode>();
+  private nextStartTime = 0;
+
+  private startedMs = Date.now();
+  private lastActivityMs = Date.now();
+  private silenceNoticeSent = false;
+  private sentMinuteMarks = new Set<number>();
+  private sentClosingAt38 = false;
+  private hitHardLimit = false;
+  private pendingEnd = false;
+  private pendingEndStartedMs = 0;
+  private isEnding = false;
+  private manualStop = false;
+  private isReconnecting = false;
+  private reconnectAttempts = 0;
+  private reconnectTimer: number | null = null;
+  private tickTimer: number | null = null;
+  private snapshotTimer: number | null = null;
+  private endDrainTimer: number | null = null;
+
+  constructor(
+    setup: FamilySetup,
+    previousSessions: StorySession[],
+    callbacks: LiveSessionCallbacks
+  ) {
+    this.setup = setup;
+    this.previousSessions = previousSessions;
+    this.callbacks = callbacks;
+
+    const now = new Date();
+    const preferredName = setup.preferredName.trim() || setup.fullName.trim() || 'סבא/סבתא';
+    this.session = {
+      id: `session_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      startedAt: now.toISOString(),
+      dateLabel: nowDateStr(),
+      startTimeLabel: nowTimeStr(),
+      durationSeconds: 0,
+      status: 'in_progress',
+      transcript: [],
+      topics: [],
+      gaps: [],
+      summary: '',
+      summaryStatus: 'pending',
+      errors: [],
+      hasAudio: false,
+      grandparentPreferredName: preferredName,
+    };
+  }
+
+  private logError(message: string, context?: string): void {
+    console.error(`[SabaSavtaStories]${context ? ` (${context})` : ''}`, message);
+    this.session = {
+      ...this.session,
+      errors: [
+        ...this.session.errors,
+        { message, time: formatClockSeconds(new Date()), context },
+      ],
+    };
+    this.persistSession();
+  }
+
+  private persistSession(): void {
+    this.session = {
+      ...this.session,
+      durationSeconds: Math.max(0, Math.round((Date.now() - this.startedMs) / 1000)),
+    };
+    upsertSession(this.session);
+    this.callbacks.onSessionUpdate(this.session);
+  }
+
+  private sendWs(payload: Record<string, unknown>): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(payload));
+    }
+  }
+
+  async start(): Promise<void> {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Microphone access (getUserMedia) is not supported in this browser.');
+    }
+
+    // 1. Capture microphone
+    this.micStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+
+    // 2. Prepare audio contexts
+    this.inputAudioCtx = new AudioContext({ sampleRate: INPUT_SAMPLE_RATE });
+    this.outputAudioCtx = new AudioContext({ sampleRate: OUTPUT_SAMPLE_RATE });
+
+    if (this.inputAudioCtx.state === 'suspended') {
+      await this.inputAudioCtx.resume();
+    }
+    if (this.outputAudioCtx.state === 'suspended') {
+      await this.outputAudioCtx.resume();
+    }
+
+    // Output gain routed both to speakers and to mixed MediaRecorder destination
+    this.modelOutputGain = this.outputAudioCtx.createGain();
+    this.modelOutputGain.gain.value = 1;
+    this.modelOutputGain.connect(this.outputAudioCtx.destination);
+
+    this.mixedDest = this.outputAudioCtx.createMediaStreamDestination();
+    this.modelOutputGain.connect(this.mixedDest);
+
+    // Route mic into mixed recording destination ONLY (never to speakers to prevent echo)
+    const micRecordSource = this.outputAudioCtx.createMediaStreamSource(this.micStream);
+    const micRecordGain = this.outputAudioCtx.createGain();
+    micRecordGain.gain.value = 1;
+    micRecordSource.connect(micRecordGain);
+    micRecordGain.connect(this.mixedDest);
+
+    // 3. Start MediaRecorder for combined webm audio
+    this.startRecording();
+
+    this.startedMs = Date.now();
+    this.lastActivityMs = Date.now();
+    this.persistSession();
+
+    // 4. Connect to server-side Live API WebSocket bridge
+    await this.connectLiveBridge(false);
+
+    // 5. Hook microphone capture stream -> 16kHz PCM -> server bridge
+    this.setupMicStreaming();
+
+    // 6. Start silent timers & periodic audio snapshot
+    this.startTimers();
+  }
+
+  private startRecording(): void {
+    if (!this.mixedDest || typeof MediaRecorder === 'undefined') {
+      this.logError('MediaRecorder is unavailable; audio recording skipped.', 'recorder');
+      return;
+    }
+
+    try {
+      const mimeType = pickSupportedAudioMimeType();
+      this.recordedMimeType = mimeType || 'audio/webm';
+      const recorder = mimeType
+        ? new MediaRecorder(this.mixedDest.stream, { mimeType })
+        : new MediaRecorder(this.mixedDest.stream);
+
+      this.recordedChunks = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          this.recordedChunks.push(ev.data);
+        }
+      };
+      recorder.onerror = (ev) => {
+        const err = (ev as ErrorEvent).message || 'MediaRecorder error';
+        this.logError(err, 'recorder');
+      };
+      recorder.start(1000);
+      this.mediaRecorder = recorder;
+      this.session = {
+        ...this.session,
+        audioMimeType: this.recordedMimeType,
+      };
+    } catch (err) {
+      this.logError(err instanceof Error ? err.message : String(err), 'recorder');
+    }
+  }
+
+  private async snapshotAudioToIndexedDb(): Promise<void> {
+    if (this.recordedChunks.length === 0) return;
+    try {
+      const blob = new Blob(this.recordedChunks, { type: this.recordedMimeType || 'audio/webm' });
+      if (blob.size === 0) return;
+      await saveAudioBlob(this.session.id, blob);
+      if (!this.session.hasAudio) {
+        this.session = {
+          ...this.session,
+          hasAudio: true,
+          audioMimeType: blob.type || this.recordedMimeType,
+        };
+        this.persistSession();
+      }
+    } catch (err) {
+      this.logError(err instanceof Error ? err.message : String(err), 'indexeddb');
+    }
+  }
+
+  private setupMicStreaming(): void {
+    if (!this.inputAudioCtx || !this.micStream) return;
+    const ctx = this.inputAudioCtx;
+    const source = ctx.createMediaStreamSource(this.micStream);
+    const processor = ctx.createScriptProcessor(4096, 1, 1);
+    const silentGain = ctx.createGain();
+    silentGain.gain.value = 0;
+
+    source.connect(processor);
+    processor.connect(silentGain);
+    silentGain.connect(ctx.destination);
+
+    processor.onaudioprocess = (event) => {
+      if (this.isEnding || !this.wsReady || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      const inputData = event.inputBuffer.getChannelData(0);
+
+      // Detect speech energy to reset silence timer cleanly
+      const rms = computeRms(inputData);
+      if (rms > 0.018) {
+        this.lastActivityMs = Date.now();
+        this.silenceNoticeSent = false;
+      }
+
+      const pcm16k = downsampleFloat32(inputData, ctx.sampleRate, INPUT_SAMPLE_RATE);
+      const base64 = float32ToPcm16Base64(pcm16k);
+
+      this.sendWs({ type: 'audio', data: base64 });
+    };
+
+    this.micSource = source;
+    this.processorNode = processor;
+  }
+
+  private connectLiveBridge(isResume: boolean): Promise<void> {
+    if (this.isEnding) return Promise.resolve();
+
+    const systemInstruction = buildSystemInstruction(this.setup, this.previousSessions);
+    const languageCode = this.setup.startLanguage.trim() || DEFAULT_LANGUAGE;
+    const voiceName = this.setup.voiceName.trim() || DEFAULT_VOICE_NAME;
+
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const ws = new WebSocket(getLiveWebSocketUrl());
+      this.ws = ws;
+      this.wsReady = false;
+
+      const connectTimeout = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          reject(new Error('Timed out connecting to live voice server.'));
+        }
+      }, 20_000);
+
+      ws.onopen = () => {
+        ws.send(
+          JSON.stringify({
+            type: 'connect',
+            systemInstruction,
+            languageCode,
+            voiceName,
+            resumptionHandle: isResume ? this.resumptionHandle : undefined,
+          })
+        );
+      };
+
+      ws.onmessage = (event) => {
+        let msg: ServerBridgeMessage;
+        try {
+          msg = JSON.parse(String(event.data)) as ServerBridgeMessage;
+        } catch {
+          return;
+        }
+
+        if (msg.type === 'connected') {
+          this.wsReady = true;
+          this.reconnectAttempts = 0;
+          this.isReconnecting = false;
+
+          if (!this.hasGreeted) {
+            this.hasGreeted = true;
+            this.sendSilentAppMessage('[APP] The conversation has started. Please greet them now.');
+          }
+
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(connectTimeout);
+            resolve();
+          }
+          return;
+        }
+
+        if (msg.type === 'error' && !settled) {
+          settled = true;
+          window.clearTimeout(connectTimeout);
+          reject(new Error(msg.message || 'Server Live connection failed.'));
+          return;
+        }
+
+        this.handleServerMessage(msg);
+      };
+
+      ws.onerror = () => {
+        const errMsg = 'WebSocket error on live bridge connection.';
+        this.logError(errMsg, 'live-ws');
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(connectTimeout);
+          reject(new Error(errMsg));
+        }
+      };
+
+      ws.onclose = (event) => {
+        this.wsReady = false;
+        const reason = event?.reason || `code ${event?.code ?? 'unknown'}`;
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(connectTimeout);
+          reject(new Error(`Live bridge closed before connecting (${reason}).`));
+          return;
+        }
+
+        if (this.manualStop || this.isEnding) return;
+
+        if (this.pendingEnd) {
+          this.finishAfterDrain();
+          return;
+        }
+
+        this.logError(`Live connection closed (${reason}). Reconnecting quietly.`, 'live-close');
+        this.scheduleReconnect();
+      };
+    });
+  }
+
+  private scheduleReconnect(): void {
+    if (this.isReconnecting || this.isEnding || this.manualStop) return;
+    if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      const technical = `Failed to reconnect after ${MAX_RECONNECT_ATTEMPTS} attempts.`;
+      this.logError(technical, 'reconnect');
+      void this.stopAndFinalize(true, technical);
+      return;
+    }
+
+    this.isReconnecting = true;
+    this.reconnectAttempts += 1;
+    const delayMs = Math.min(8000, 1000 * Math.pow(1.6, this.reconnectAttempts - 1));
+
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+    }
+
+    this.reconnectTimer = window.setTimeout(async () => {
+      try {
+        if (this.ws) {
+          try {
+            this.ws.close();
+          } catch {
+            // ignore
+          }
+          this.ws = null;
+        }
+        await this.connectLiveBridge(Boolean(this.resumptionHandle));
+      } catch (err) {
+        this.isReconnecting = false;
+        this.logError(err instanceof Error ? err.message : String(err), 'reconnect');
+        this.scheduleReconnect();
+      }
+    }, delayMs);
+  }
+
+  private sendSilentAppMessage(text: string): void {
+    if (!this.wsReady || this.isEnding) return;
+    this.sendWs({ type: 'clientContent', text });
+  }
+
+  private handleServerMessage(msg: ServerBridgeMessage): void {
+    if (msg.type === 'resumptionUpdate' && msg.handle) {
+      this.resumptionHandle = msg.handle;
+      return;
+    }
+
+    if (msg.type === 'goAway') {
+      if (!this.isEnding && !this.manualStop && !this.pendingEnd) {
+        this.logError('Server sent GoAway notice. Reconnecting quietly.', 'go-away');
+        this.scheduleReconnect();
+      }
+      return;
+    }
+
+    if (msg.type === 'toolCall' && Array.isArray(msg.calls)) {
+      const responses: Array<{ id: string; name: string; response: Record<string, unknown> }> = [];
+      for (const call of msg.calls) {
+        const result = this.handleToolCall(call.name, call.args);
+        if (call.id && call.name) {
+          responses.push({ id: call.id, name: call.name, response: result });
+        }
+      }
+      if (responses.length > 0) {
+        this.sendWs({ type: 'toolResponse', responses });
+      }
+      return;
+    }
+
+    if (msg.type === 'interrupted') {
+      this.clearAudioQueue();
+      return;
+    }
+
+    if (msg.type === 'audio' && msg.data) {
+      this.lastActivityMs = Date.now();
+      this.silenceNoticeSent = false;
+      this.enqueueModelAudio(msg.data);
+      return;
+    }
+
+    if (msg.type === 'inputTranscription' && msg.text) {
+      this.lastActivityMs = Date.now();
+      this.silenceNoticeSent = false;
+      this.appendTranscriptFragment('grandparent', msg.text);
+      return;
+    }
+
+    if (msg.type === 'outputTranscription' && msg.text) {
+      this.lastActivityMs = Date.now();
+      this.silenceNoticeSent = false;
+      this.appendTranscriptFragment('interviewer', msg.text);
+      return;
+    }
+
+    if (msg.type === 'turnComplete') {
+      this.persistSession();
+      if (this.pendingEnd) {
+        this.finishAfterDrain();
+      }
+      return;
+    }
+
+    if (msg.type === 'error' && msg.message) {
+      this.logError(msg.message, 'live-server');
+      return;
+    }
+
+    if (msg.type === 'closed') {
+      if (this.manualStop || this.isEnding) return;
+      if (this.pendingEnd) {
+        this.finishAfterDrain();
+        return;
+      }
+      this.logError(
+        `Upstream Live session closed (${msg.reason || msg.code || 'unknown'}). Reconnecting quietly.`,
+        'live-upstream-close'
+      );
+      this.scheduleReconnect();
+    }
+  }
+
+  private handleToolCall(
+    name: string | undefined,
+    args: Record<string, unknown> | undefined
+  ): Record<string, unknown> {
+    const safeArgs = args ?? {};
+    let responsePayload: Record<string, unknown> = { ok: true };
+
+    try {
+      if (name === 'note_topic') {
+        const topic = String(safeArgs.topic ?? '').trim();
+        const summary = String(safeArgs.summary ?? '').trim();
+        if (topic || summary) {
+          this.session = {
+            ...this.session,
+            topics: [
+              ...this.session.topics,
+              { topic: topic || 'נושא', summary, time: formatClockSeconds(new Date()) },
+            ],
+          };
+          this.persistSession();
+        }
+      } else if (name === 'mark_private') {
+        const reason = String(safeArgs.reason ?? '').trim() || 'Requested by grandparent';
+        const turns = this.session.transcript.slice();
+        let markedCount = 0;
+
+        for (let i = turns.length - 1; i >= 0; i--) {
+          if (turns[i].speakerRole === 'interviewer') {
+            break;
+          }
+          if (turns[i].speakerRole === 'grandparent' && !turns[i].isPrivate) {
+            turns[i] = { ...turns[i], isPrivate: true, privateReason: reason };
+            markedCount += 1;
+          }
+        }
+
+        if (markedCount === 0) {
+          let skippedInterviewer = false;
+          for (let i = turns.length - 1; i >= 0; i--) {
+            if (turns[i].speakerRole === 'interviewer') {
+              if (!skippedInterviewer) {
+                skippedInterviewer = true;
+                continue;
+              }
+              break;
+            }
+            if (turns[i].speakerRole === 'grandparent' && !turns[i].isPrivate) {
+              turns[i] = { ...turns[i], isPrivate: true, privateReason: reason };
+              markedCount += 1;
+            }
+          }
+        }
+
+        this.session = { ...this.session, transcript: turns };
+        this.persistSession();
+        responsePayload = { ok: true, marked_count: markedCount };
+      } else if (name === 'flag_gap') {
+        const question = String(safeArgs.question_for_family ?? '').trim();
+        if (question) {
+          this.session = {
+            ...this.session,
+            gaps: [...this.session.gaps, { question, time: formatClockSeconds(new Date()) }],
+          };
+          this.persistSession();
+        }
+      } else if (name === 'suggest_end_session') {
+        this.pendingEnd = true;
+        this.pendingEndStartedMs = Date.now();
+        this.finishAfterDrain();
+      }
+    } catch (err) {
+      this.logError(err instanceof Error ? err.message : String(err), `tool:${name ?? 'unknown'}`);
+      responsePayload = { ok: false };
+    }
+
+    return responsePayload;
+  }
+
+  private appendTranscriptFragment(speakerRole: 'interviewer' | 'grandparent', text: string): void {
+    if (text.includes('[APP]')) return;
+
+    const turns = this.session.transcript.slice();
+    const last = turns[turns.length - 1];
+    const speakerLabel =
+      speakerRole === 'interviewer'
+        ? 'Interviewer'
+        : this.session.grandparentPreferredName || 'Grandparent';
+
+    if (last && last.speakerRole === speakerRole && !last.isPrivate) {
+      const merged: TranscriptTurn = {
+        ...last,
+        text: mergeTranscriptFragment(last.text, text),
+      };
+      turns[turns.length - 1] = merged;
+    } else {
+      const trimmed = text.replace(/^\s+/, '');
+      if (!trimmed) return;
+      turns.push({
+        id: `turn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        speakerRole,
+        speaker: speakerLabel,
+        text: trimmed,
+        time: formatClockSeconds(new Date()),
+      });
+    }
+
+    this.session = { ...this.session, transcript: turns };
+    this.persistSession();
+  }
+
+  private enqueueModelAudio(base64: string): void {
+    if (!this.outputAudioCtx || !this.modelOutputGain) return;
+    const ctx = this.outputAudioCtx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+
+    const samples = pcm16Base64ToFloat32(base64);
+    if (samples.length === 0) return;
+
+    const buffer = ctx.createBuffer(1, samples.length, OUTPUT_SAMPLE_RATE);
+    buffer.getChannelData(0).set(samples);
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.modelOutputGain);
+
+    const now = ctx.currentTime;
+    if (this.nextStartTime < now + 0.04) {
+      this.nextStartTime = now + 0.04;
+    }
+
+    source.start(this.nextStartTime);
+    this.nextStartTime += buffer.duration;
+    this.activeSources.add(source);
+
+    source.onended = () => {
+      this.activeSources.delete(source);
+      if (this.pendingEnd && this.activeSources.size === 0 && !this.isEnding) {
+        this.finishAfterDrain();
+      }
+    };
+  }
+
+  private clearAudioQueue(): void {
+    for (const source of this.activeSources) {
+      try {
+        source.stop();
+        source.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.activeSources.clear();
+    if (this.outputAudioCtx) {
+      this.nextStartTime = this.outputAudioCtx.currentTime;
+    }
+  }
+
+  private startTimers(): void {
+    this.tickTimer = window.setInterval(() => {
+      if (this.isEnding) return;
+      const now = Date.now();
+      const elapsedSeconds = Math.floor((now - this.startedMs) / 1000);
+      const elapsedMinutes = Math.floor(elapsedSeconds / 60);
+
+      if (elapsedMinutes >= 5 && elapsedMinutes % 5 === 0 && elapsedMinutes < 38) {
+        if (!this.sentMinuteMarks.has(elapsedMinutes)) {
+          this.sentMinuteMarks.add(elapsedMinutes);
+          if (elapsedMinutes === 20) {
+            this.sendSilentAppMessage(
+              '[APP] 20 minutes have passed. When it feels natural, gently offer to stop for today.'
+            );
+          } else {
+            this.sendSilentAppMessage(`[APP] ${elapsedMinutes} minutes have passed.`);
+          }
+        }
+      }
+
+      if (elapsedMinutes >= 38 && !this.sentClosingAt38) {
+        this.sentClosingAt38 = true;
+        this.sendSilentAppMessage('[APP] Please close the conversation warmly now.');
+      }
+
+      if (elapsedSeconds >= HARD_LIMIT_SECONDS && !this.hitHardLimit) {
+        this.hitHardLimit = true;
+        this.pendingEnd = true;
+        this.pendingEndStartedMs = now;
+        if (!this.sentClosingAt38) {
+          this.sentClosingAt38 = true;
+          this.sendSilentAppMessage('[APP] Please close the conversation warmly now.');
+        }
+        this.finishAfterDrain();
+      }
+
+      if (
+        !this.pendingEnd &&
+        !this.silenceNoticeSent &&
+        this.activeSources.size === 0 &&
+        now - this.lastActivityMs >= SILENCE_THRESHOLD_MS
+      ) {
+        this.silenceNoticeSent = true;
+        this.sendSilentAppMessage('[APP] They have been silent for a while.');
+      }
+    }, 1000);
+
+    this.snapshotTimer = window.setInterval(() => {
+      if (!this.isEnding) {
+        void this.snapshotAudioToIndexedDb();
+      }
+    }, AUDIO_SNAPSHOT_INTERVAL_MS);
+  }
+
+  private finishAfterDrain(): void {
+    if (this.isEnding) return;
+    if (this.endDrainTimer !== null) {
+      window.clearTimeout(this.endDrainTimer);
+    }
+
+    const waitMs = () => {
+      if (this.isEnding) return;
+      const elapsedWait = Date.now() - (this.pendingEndStartedMs || Date.now());
+      if (this.activeSources.size === 0 || elapsedWait >= GOODBYE_MAX_WAIT_MS) {
+        this.endDrainTimer = window.setTimeout(() => {
+          void this.stopAndFinalize(false);
+        }, 450);
+      } else {
+        this.endDrainTimer = window.setTimeout(waitMs, 350);
+      }
+    };
+
+    waitMs();
+  }
+
+  async stopManual(): Promise<void> {
+    this.manualStop = true;
+    await this.stopAndFinalize(false);
+  }
+
+  private async stopAndFinalize(isError: boolean, errorMessage?: string): Promise<void> {
+    if (this.isEnding) return;
+    this.isEnding = true;
+    this.wsReady = false;
+
+    if (this.tickTimer !== null) window.clearInterval(this.tickTimer);
+    if (this.snapshotTimer !== null) window.clearInterval(this.snapshotTimer);
+    if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+    if (this.endDrainTimer !== null) window.clearTimeout(this.endDrainTimer);
+
+    this.clearAudioQueue();
+
+    if (this.ws) {
+      try {
+        if (this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(JSON.stringify({ type: 'close' }));
+        }
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+
+    await new Promise<void>((resolve) => {
+      const rec = this.mediaRecorder;
+      if (!rec || rec.state === 'inactive') {
+        resolve();
+        return;
+      }
+      const timeout = window.setTimeout(() => resolve(), 1500);
+      rec.onstop = () => {
+        window.clearTimeout(timeout);
+        resolve();
+      };
+      try {
+        rec.stop();
+      } catch {
+        window.clearTimeout(timeout);
+        resolve();
+      }
+    });
+
+    await this.snapshotAudioToIndexedDb();
+
+    try {
+      this.processorNode?.disconnect();
+      this.micSource?.disconnect();
+      this.micStream?.getTracks().forEach((t) => t.stop());
+      await this.inputAudioCtx?.close();
+      await this.outputAudioCtx?.close();
+    } catch {
+      // ignore cleanup errors
+    }
+
+    const endedAt = new Date().toISOString();
+    const durationSeconds = Math.max(1, Math.round((Date.now() - this.startedMs) / 1000));
+    this.session = {
+      ...this.session,
+      endedAt,
+      durationSeconds,
+      status: 'completed',
+    };
+    upsertSession(this.session);
+
+    if (isError && errorMessage) {
+      this.callbacks.onFatalError(this.session, errorMessage);
+    } else {
+      this.callbacks.onSessionEnded(this.session);
+    }
+  }
+}

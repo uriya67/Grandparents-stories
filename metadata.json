@@ -1,0 +1,6 @@
+{
+  "name": "Saba & Savta Stories (beta)",
+  "description": "Warm voice biography conversations for grandparents in Hebrew, saving transcripts, recordings, and downloadable Markdown storybooks.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
