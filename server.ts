@@ -215,7 +215,9 @@ async function startServer(): Promise<void> {
     }
 
     let lastProblem = 'No summary was returned.';
+    const overLimit = new Set<string>();
     for (const [attempt, model] of SUMMARY_MODELS.entries()) {
+      if (overLimit.has(model)) continue;
       if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, SUMMARY_PAUSE_MS));
       if (res.destroyed) return;
       try {
@@ -244,8 +246,8 @@ async function startServer(): Promise<void> {
       } catch (err) {
         lastProblem = extractApiErrorMessage(err);
         console.error(`[server] summary attempt ${attempt + 1} (${model}) failed:`, lastProblem);
-        // Over the per-minute limit, more attempts only use up the next minute too
-        if (/^429\b|rate limit/i.test(lastProblem)) break;
+        // Each model has its own limit, so a full one is skipped and the other still gets its turn
+        if (/^429\b|rate limit/i.test(lastProblem)) overLimit.add(model);
       }
     }
     res.status(502).json({ error: lastProblem });
