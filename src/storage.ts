@@ -70,6 +70,8 @@ export function loadSessions(): StorySession[] {
     if (!Array.isArray(parsed)) return [];
     return parsed.map((s) => ({
       ...s,
+      // The page was closed while the summary was being written, so nobody is writing it now.
+      summaryStatus: s.summaryStatus === 'loading' ? 'pending' : s.summaryStatus,
       transcript: Array.isArray(s.transcript) ? s.transcript : [],
       topics: Array.isArray(s.topics) ? s.topics : [],
       gaps: Array.isArray(s.gaps) ? s.gaps : [],

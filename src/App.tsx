@@ -122,6 +122,22 @@ function AppContent() {
     }
   };
 
+  // Summaries that failed or were cut off get one more try when the app opens
+  const retriedRef = useRef(false);
+  useEffect(() => {
+    if (retriedRef.current) return;
+    retriedRef.current = true;
+    const waiting = loadSessions().filter(
+      (s) =>
+        s.status === 'completed' &&
+        (s.summaryStatus === 'pending' || s.summaryStatus === 'error') &&
+        s.transcript.some((t) => !t.isPrivate && t.text.trim())
+    );
+    void (async () => {
+      for (const session of waiting.slice(0, 3)) await runSummarization(session);
+    })();
+  });
+
   const handleSessionCompleted = (completed: StorySession) => {
     upsertSession(completed);
     handleSessionUpdate(completed);

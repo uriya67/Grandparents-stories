@@ -23,7 +23,10 @@ import type {
  * Central server-side Gemini model configuration.
  */
 const LIVE_MODEL = 'gemini-4-live';
-const SUMMARY_MODEL = 'gemini-helium';
+/** Google often answers "high demand" or not at all, so a summary tries both, twice. */
+const SUMMARY_MODELS = ['gemini-helium', 'gemini-4-helium', 'gemini-helium', 'gemini-4-helium'];
+const SUMMARY_ATTEMPT_MS = 20_000;
+const SUMMARY_PAUSE_MS = 2_000;
 
 const MAX_SYSTEM_INSTRUCTION_LEN = 32_000;
 const MAX_TRANSCRIPT_LEN = 200_000;
@@ -211,34 +214,41 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    try {
-      const interaction = await ai.interactions.create({
-        model: SUMMARY_MODEL,
-        system_instruction:
-          'Write a short factual summary of this life-story interview conversation in 3 to 5 concise lines. ' +
-          'Write in the primary language used in the conversation (usually Hebrew). ' +
-          'Include ONLY facts, people, places, and memories explicitly stated in the transcript. ' +
-          'Invent NOTHING. Do not add commentary, compliments, formatting bullets, or speculation. ' +
-          'If something was omitted or brief, simply summarize what was actually shared.',
-        input: rawTranscript.trim(),
-        generation_config: {
-          thinking_level: 'low',
-        },
-        store: false,
-      });
-
-      const text = interaction.output_text?.trim();
-      if (!text) {
-        res.status(502).json({ error: 'Empty summary returned by model.' });
-        return;
+    let lastProblem = 'No summary was returned.';
+    for (const [attempt, model] of SUMMARY_MODELS.entries()) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, SUMMARY_PAUSE_MS));
+      if (res.destroyed) return;
+      try {
+        const interaction = await ai.interactions.create(
+          {
+            model,
+            system_instruction:
+              'Write a short factual summary of this life-story interview conversation in 3 to 5 concise lines. ' +
+              'Write in the primary language used in the conversation (usually Hebrew). ' +
+              'Include ONLY facts, people, places, and memories explicitly stated in the transcript. ' +
+              'Invent NOTHING. Do not add commentary, compliments, formatting bullets, or speculation. ' +
+              'If something was omitted or brief, simply summarize what was actually shared.',
+            input: rawTranscript.trim(),
+            generation_config: {
+              thinking_level: 'low',
+            },
+            store: false,
+          },
+          { timeout: SUMMARY_ATTEMPT_MS, maxRetries: 0 }
+        );
+        const text = interaction.output_text?.trim();
+        if (text) {
+          res.json({ summary: text });
+          return;
+        }
+      } catch (err) {
+        lastProblem = extractApiErrorMessage(err);
+        console.error(`[server] summary attempt ${attempt + 1} (${model}) failed:`, lastProblem);
+        // Over the per-minute limit, more attempts only use up the next minute too
+        if (/^429\b|rate limit/i.test(lastProblem)) break;
       }
-
-      res.json({ summary: text });
-    } catch (err) {
-      const msg = extractApiErrorMessage(err);
-      console.error('[server] /api/summarize failed:', msg);
-      res.status(502).json({ error: msg });
     }
+    res.status(502).json({ error: lastProblem });
   });
 
   // Create HTTP server so Express and WebSocketServer share port 3000
