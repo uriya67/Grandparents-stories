@@ -13,7 +13,7 @@ import {
 
 const INPUT_SAMPLE_RATE = 16000;
 const OUTPUT_SAMPLE_RATE = 24000;
-const SILENCE_THRESHOLD_MS = 25_000;
+const SILENCE_THRESHOLD_MS = 45_000;
 const HARD_LIMIT_SECONDS = 40 * 60;
 const MAX_RECONNECT_ATTEMPTS = 5;
 const GOODBYE_MAX_WAIT_MS = 25_000;
@@ -23,7 +23,7 @@ const RECORDING_BITS_PER_SECOND = 48_000;
 const RESUME_ATTEMPTS = 2;
 /** A note to the interviewer makes it speak, so it waits for a real pause in the talk. */
 const NOTE_PAUSE_MS = 4_000;
-const NOTE_MAX_WAIT_MS = 90_000;
+const HEARTBEAT_MS = 5_000;
 const RECAP_MAX_CHARS = 6_000;
 
 function nowTimeStr(): string {
@@ -50,7 +50,7 @@ function mergeTranscriptFragment(existing: string, incoming: string): string {
   if (!incoming) return existing;
 
   const trimmedStart = incoming.replace(/^\s+/, '');
-  if (!trimmedStart) return existing;
+  if (!trimmedStart) return existing.trimEnd() + ' ';
 
   if (/^[,.!?;:)\]]/.test(trimmedStart) || /\s$/.test(existing)) {
     return existing + trimmedStart;
@@ -131,7 +131,12 @@ export class StoryLiveController {
   private lastActivityMs = Date.now();
   private silenceNoticeSent = false;
   private sentMinuteMarks = new Set<number>();
-  private pendingNote: { text: string; sinceMs: number } | null = null;
+  private pendingNote: string | null = null;
+  private lastBridgeMessage = 0;
+  private lastPing = 0;
+  private heardInterviewer = false;
+  private caption = '';
+  private newTurn = false;
   private micLevel = 0;
   private outputMeter: AnalyserNode | null = null;
   private wakeLock: WakeLockSentinel | null = null;
@@ -203,6 +208,10 @@ export class StoryLiveController {
     }
   }
 
+  getCaption(): string {
+    return this.caption;
+  }
+
   /** Read on every frame by the talk screen. */
   getVoiceState(): VoiceState {
     if (!this.wsReady) return { phase: 'reconnecting', level: 0 };
@@ -221,6 +230,8 @@ export class StoryLiveController {
       // Nothing was said yet: close the microphone and leave no empty conversation behind.
       this.isEnding = true;
       this.wsReady = false;
+      document.removeEventListener('visibilitychange', this.flushRecorder);
+      window.removeEventListener('pagehide', this.flushRecorder);
       try {
         this.ws?.close();
         if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') this.mediaRecorder.stop();
@@ -381,7 +392,7 @@ export class StoryLiveController {
     if (!this.inputAudioCtx || !this.micStream) return;
     const ctx = this.inputAudioCtx;
     const source = ctx.createMediaStreamSource(this.micStream);
-    const processor = ctx.createScriptProcessor(4096, 1, 1);
+    const processor = ctx.createScriptProcessor(1024, 1, 1);
     const silentGain = ctx.createGain();
     silentGain.gain.value = 0;
 
@@ -453,7 +464,7 @@ export class StoryLiveController {
 
       ws.onmessage = (event) => {
         // Last words of a connection that was already replaced.
-        if (this.ws !== ws) return;
+        if (this.ws !== ws || (settled && !this.wsReady && !this.isEnding)) return;
         let msg: ServerBridgeMessage;
         try {
           msg = JSON.parse(String(event.data)) as ServerBridgeMessage;
@@ -461,11 +472,18 @@ export class StoryLiveController {
           return;
         }
 
-        if (msg.type === 'connected') {
+        this.lastBridgeMessage = Date.now();
+        if (this.isEnding) {
+          // Accept the last transcript and privacy tool while the microphone is already off.
+          if (msg.type === 'inputTranscription' || msg.type === 'toolCall') this.handleServerMessage(msg);
+          return;
+        }
+        if (msg.type === 'connected' && !settled) {
+          this.lastActivityMs = Date.now();
           this.wsReady = true;
           this.isReconnecting = false;
 
-          if (!this.hasGreeted) {
+          if (!this.hasGreeted || (!this.heardInterviewer && !isResume && !this.session.transcript.length)) {
             this.hasGreeted = true;
             this.sendAppNote('[APP] The conversation has started. Please greet them now.');
           } else if (!isResume) {
@@ -482,7 +500,7 @@ export class StoryLiveController {
           return;
         }
 
-        if (msg.type === 'error' && !settled) {
+        if ((msg.type === 'error' || msg.type === 'closed') && !settled) {
           settled = true;
           window.clearTimeout(connectTimeout);
           reject(new Error(msg.message || 'Server Live connection failed.'));
@@ -493,6 +511,7 @@ export class StoryLiveController {
       };
 
       ws.onerror = () => {
+        if (this.ws !== ws || this.isEnding) return;
         const errMsg = 'WebSocket error on live bridge connection.';
         this.logError(errMsg, 'live-ws');
         if (!settled) {
@@ -557,6 +576,7 @@ export class StoryLiveController {
         if (this.reconnectAttempts > RESUME_ATTEMPTS) this.resumptionHandle = undefined;
         await this.connectLiveBridge(Boolean(this.resumptionHandle));
       } catch (err) {
+        if (this.isEnding) return;
         this.isReconnecting = false;
         this.logError(err instanceof Error ? err.message : String(err), 'reconnect');
         this.scheduleReconnect();
@@ -572,14 +592,15 @@ export class StoryLiveController {
 
   /** Holds a note until nobody is speaking, so it never cuts into a story. */
   private queueAppNote(text: string): void {
-    this.pendingNote = { text, sinceMs: Date.now() };
+    this.pendingNote = text;
   }
 
   private deliverQueuedNote(now: number): void {
     if (!this.pendingNote || !this.wsReady || this.activeSources.size > 0) return;
     const quiet = now - this.lastActivityMs >= NOTE_PAUSE_MS;
-    if (!quiet && now - this.pendingNote.sinceMs < NOTE_MAX_WAIT_MS) return;
-    this.sendAppNote(this.pendingNote.text);
+    if (!quiet || this.pendingEnd) return;
+    this.sendAppNote(this.pendingNote);
+    this.lastActivityMs = now;
     this.pendingNote = null;
   }
 
@@ -594,6 +615,7 @@ export class StoryLiveController {
   }
 
   private handleServerMessage(msg: ServerBridgeMessage): void {
+    if (msg.type === 'pong') return;
     if (msg.type === 'resumptionUpdate' && msg.handle) {
       this.resumptionHandle = msg.handle;
       return;
@@ -622,13 +644,15 @@ export class StoryLiveController {
     }
 
     if (msg.type === 'interrupted') {
+      this.caption = '';
+      this.newTurn = true;
       this.clearAudioQueue();
       return;
     }
 
     if (msg.type === 'audio' && msg.data) {
       this.lastActivityMs = Date.now();
-      this.silenceNoticeSent = false;
+      this.heardInterviewer = true;
       // Only a connection that really talks counts as restored.
       this.reconnectAttempts = 0;
       this.enqueueModelAudio(msg.data);
@@ -644,12 +668,12 @@ export class StoryLiveController {
 
     if (msg.type === 'outputTranscription' && msg.text) {
       this.lastActivityMs = Date.now();
-      this.silenceNoticeSent = false;
       this.appendTranscriptFragment('interviewer', msg.text);
       return;
     }
 
     if (msg.type === 'turnComplete') {
+      this.newTurn = true;
       this.persistSession();
       if (this.pendingEnd) {
         this.finishAfterDrain();
@@ -659,6 +683,8 @@ export class StoryLiveController {
 
     if (msg.type === 'error' && msg.message) {
       this.logError(msg.message, 'live-server');
+      this.wsReady = false;
+      this.scheduleReconnect();
       return;
     }
 
@@ -715,7 +741,7 @@ export class StoryLiveController {
           };
           this.persistSession();
         }
-      } else if (name === 'suggest_end_session') {
+      } else if (name === 'suggest_end_session' && !this.isEnding) {
         this.pendingEnd = true;
         this.pendingEndStartedMs = Date.now();
         this.finishAfterDrain();
@@ -739,7 +765,7 @@ export class StoryLiveController {
         : this.session.grandparentPreferredName || 'Grandparent';
 
     // Transcription can lag behind the private request, so late words join the same turn.
-    if (last && last.speakerRole === speakerRole) {
+    if (!this.newTurn && last && last.speakerRole === speakerRole) {
       const merged: TranscriptTurn = {
         ...last,
         text: mergeTranscriptFragment(last.text, text),
@@ -757,7 +783,9 @@ export class StoryLiveController {
       });
     }
 
+    this.newTurn = false;
     const current = turns[turns.length - 1];
+    if (speakerRole === 'interviewer') this.caption = current.text;
     if (this.privateRemainder) current.isPrivate = true;
     this.session = { ...this.session, transcript: turns };
     if (!this.privateRemainder && speakerRole === 'grandparent' && requestsPrivacy(current.text)) {
@@ -796,6 +824,7 @@ export class StoryLiveController {
 
     source.onended = () => {
       this.activeSources.delete(source);
+      if (!this.activeSources.size) this.lastActivityMs = Date.now();
       if (this.pendingEnd && this.activeSources.size === 0 && !this.isEnding) {
         this.finishAfterDrain();
       }
@@ -821,6 +850,17 @@ export class StoryLiveController {
     this.tickTimer = window.setInterval(() => {
       if (this.isEnding) return;
       const now = Date.now();
+      // Detect a half-open socket even when the room is completely quiet.
+      if (this.wsReady && !this.pendingEnd && now - this.lastPing >= HEARTBEAT_MS) {
+        if (now - this.lastBridgeMessage >= 3 * HEARTBEAT_MS) {
+          this.wsReady = false;
+          this.logError('Voice bridge stopped responding.', 'live-timeout');
+          this.scheduleReconnect();
+        } else {
+          this.lastPing = now;
+          this.sendWs({ type: 'ping' });
+        }
+      }
       const elapsedSeconds = Math.floor((now - this.startedMs) / 1000);
       const elapsedMinutes = Math.floor(elapsedSeconds / 60);
 
@@ -852,6 +892,7 @@ export class StoryLiveController {
 
       if (
         !this.pendingEnd &&
+        this.wsReady &&
         !this.silenceNoticeSent &&
         this.activeSources.size === 0 &&
         now - this.lastActivityMs >= SILENCE_THRESHOLD_MS
@@ -915,6 +956,11 @@ export class StoryLiveController {
     if (this.endDrainTimer !== null) window.clearTimeout(this.endDrainTimer);
 
     this.clearAudioQueue();
+    this.micStream?.getTracks().forEach(track => track.stop());
+    if (this.manualStop && this.ws?.readyState === WebSocket.OPEN) {
+      this.sendWs({ type: 'audioEnd' });
+      await new Promise(resolve => window.setTimeout(resolve, 900));
+    }
 
     if (this.ws) {
       try {

@@ -6,12 +6,14 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  ActivityHandling,
   Behavior,
   EndSensitivity,
   FunctionResponseScheduling,
   GoogleGenAI,
   Modality,
   Type,
+  StartSensitivity,
 } from '@google/genai';
 import type {
   FunctionDeclaration,
@@ -65,13 +67,13 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'mark_private',
     description:
-      'Mark the grandparent turns since the interviewer last spoke/asked a question as private so they are excluded from downloaded files.',
+      'Immediately exclude the last exchange and remainder of this session from the book on any privacy request, in any language.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         reason: {
           type: Type.STRING,
-          description: 'Brief reason the grandparent asked to keep this private.',
+          description: 'Use only "requested", never any personal detail.',
         },
       },
       required: ['reason'],
@@ -248,7 +250,7 @@ async function startServer(): Promise<void> {
         if (/^429\b|rate limit/i.test(lastProblem)) break;
       }
     }
-    res.status(502).json({ error: lastProblem });
+    res.status(502).json({ error: 'No summary was returned.' });
   });
 
   // Create HTTP server so Express and WebSocketServer share port 3000
@@ -341,10 +343,13 @@ async function startServer(): Promise<void> {
               },
             },
             realtimeInputConfig: {
+              activityHandling: ActivityHandling.START_OF_ACTIVITY_INTERRUPTS,
               automaticActivityDetection: {
+                startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+                prefixPaddingMs: 200,
                 disabled: false,
                 endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
-                silenceDurationMs: 1000,
+                silenceDurationMs: 2400,
               },
             },
             contextWindowCompression: {
@@ -422,7 +427,7 @@ async function startServer(): Promise<void> {
                   });
                 }
 
-                if (content.turnComplete) {
+                if (content.turnComplete && content.interactionStatus !== 'IN_PROGRESS') {
                   safeSend(clientWs, { type: 'turnComplete' });
                 }
               },
@@ -430,7 +435,7 @@ async function startServer(): Promise<void> {
                 const errMsg =
                   event?.message || 'WebSocket error on upstream Live API connection.';
                 console.error('[server] upstream live error:', errMsg);
-                safeSend(clientWs, { type: 'error', message: errMsg });
+                safeSend(clientWs, { type: 'error', message: 'Voice service unavailable.' });
               },
               onclose: (event: CloseEvent) => {
                 if (!isClosed) {
@@ -459,7 +464,7 @@ async function startServer(): Promise<void> {
         } catch (err) {
           const errMsg = extractApiErrorMessage(err);
           console.error('[server] failed to connect Live session:', errMsg);
-          safeSend(clientWs, { type: 'error', message: errMsg });
+          safeSend(clientWs, { type: 'error', message: 'Voice service unavailable.' });
           if (clientWs.readyState === WebSocket.OPEN) {
             clientWs.close(1011, 'Upstream Live connection failed');
           }
@@ -469,7 +474,19 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      if (!liveSession) {
+      if (!liveSession) return;
+
+      if (type === 'ping') {
+        safeSend(clientWs, { type: 'pong' });
+        return;
+      }
+
+      if (type === 'audioEnd') {
+        try {
+          liveSession.sendRealtimeInput({ audioStreamEnd: true });
+        } catch {
+          // The upstream socket may already be closing.
+        }
         return;
       }
 
@@ -479,7 +496,7 @@ async function startServer(): Promise<void> {
             audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
           });
         } catch (err) {
-          console.debug('[server] skipped audio chunk:', extractApiErrorMessage(err));
+          clientWs.close(1011, 'Voice stream interrupted');
         }
         return;
       }
