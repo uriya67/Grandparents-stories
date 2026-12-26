@@ -1,6 +1,6 @@
 import { DEFAULT_LANGUAGE, DEFAULT_VOICE_NAME } from '../config';
 import { buildSystemInstruction } from '../promptTemplate';
-import { removeSessionRecord, saveAudioChunk, upsertSession } from '../storage';
+import { finishRecording, removeSessionRecord, saveAudioChunk, upsertSession } from '../storage';
 import type { FamilySetup, StorySession, TranscriptTurn } from '../types';
 import { forBook, markLastPartPrivate, requestsPrivacy } from './privacy';
 import {
@@ -118,7 +118,7 @@ export class StoryLiveController {
   private modelOutputGain: GainNode | null = null;
   private mixedDest: MediaStreamAudioDestinationNode | null = null;
   private mediaRecorder: MediaRecorder | null = null;
-  private pendingChunks: Blob[] = [];
+  private recordedChunks: Blob[] = [];
   private savedChunks = 0;
   private writes = Promise.resolve();
   private audioWriteFailed = false;
@@ -293,21 +293,21 @@ export class StoryLiveController {
     this.lastActivityMs = Date.now();
     this.persistSession();
 
-    // 4. Connect to server-side Live API WebSocket bridge
+    // 3. Connect to server-side Live API WebSocket bridge
     await this.connectLiveBridge(false);
 
+    // Prepare microphone streaming before starting the recorder, so a failed
+    // graph setup cannot leave audio without a session.
+    this.setupMicStreaming();
     // Do not record the room before the interviewer is available.
     this.startRecording();
     document.addEventListener('visibilitychange', this.flushRecorder);
     window.addEventListener('pagehide', this.flushRecorder);
 
-    // 5. Hook microphone capture stream -> 16kHz PCM -> server bridge
-    this.setupMicStreaming();
-
-    // 6. Start conversation timers
+    // 4. Start conversation timers
     this.startTimers();
 
-    // 7. Keep the screen on: a phone that locks would cut the conversation off
+    // 5. Keep the screen on: a phone that locks would cut the conversation off
     void this.keepScreenOn();
     document.addEventListener('visibilitychange', this.keepScreenOn);
   }
@@ -339,7 +339,7 @@ export class StoryLiveController {
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
           const chunk = ev.data.type ? ev.data : new Blob([ev.data], { type: this.recordedMimeType });
-          this.pendingChunks.push(chunk);
+          this.recordedChunks.push(chunk);
           void this.flushAudio();
         }
       };
@@ -367,8 +367,8 @@ export class StoryLiveController {
   // later success cannot leave a hole in the stream or overwrite the final save.
   private flushAudio(): Promise<void> {
     this.writes = this.writes.then(async () => {
-      while (this.pendingChunks.length) {
-        const chunk = this.pendingChunks[0];
+      while (this.savedChunks < this.recordedChunks.length) {
+        const chunk = this.recordedChunks[this.savedChunks];
         try {
           await saveAudioChunk(this.session.id, this.savedChunks, chunk);
         } catch (err) {
@@ -377,7 +377,6 @@ export class StoryLiveController {
           return;
         }
         this.audioWriteFailed = false;
-        this.pendingChunks.shift();
         this.savedChunks++;
         if (!this.session.hasAudio || this.savedChunks % 5 === 0) {
           this.session = { ...this.session, hasAudio: true, audioMimeType: chunk.type };
@@ -901,7 +900,6 @@ export class StoryLiveController {
         this.sendAppNote('[APP] They have been silent for a while.');
       }
     }, 1000);
-
   }
 
   private finishAfterDrain(): void {
@@ -939,6 +937,27 @@ export class StoryLiveController {
     }
   }
 
+  private stopRecorder(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const rec = this.mediaRecorder;
+      if (!rec || rec.state === 'inactive') {
+        resolve();
+        return;
+      }
+      const timeout = window.setTimeout(() => resolve(), 1500);
+      rec.onstop = () => {
+        window.clearTimeout(timeout);
+        resolve();
+      };
+      try {
+        rec.stop();
+      } catch {
+        window.clearTimeout(timeout);
+        resolve();
+      }
+    });
+  }
+
   async stopManual(): Promise<void> {
     this.manualStop = true;
     await this.stopAndFinalize(false);
@@ -957,6 +976,7 @@ export class StoryLiveController {
 
     this.clearAudioQueue();
     this.micStream?.getTracks().forEach(track => track.stop());
+    const recordingStopped = this.stopRecorder();
     if (this.manualStop && this.ws?.readyState === WebSocket.OPEN) {
       this.sendWs({ type: 'audioEnd' });
       await new Promise(resolve => window.setTimeout(resolve, 900));
@@ -974,27 +994,18 @@ export class StoryLiveController {
       this.ws = null;
     }
 
-    await new Promise<void>((resolve) => {
-      const rec = this.mediaRecorder;
-      if (!rec || rec.state === 'inactive') {
-        resolve();
-        return;
-      }
-      const timeout = window.setTimeout(() => resolve(), 1500);
-      rec.onstop = () => {
-        window.clearTimeout(timeout);
-        resolve();
-      };
-      try {
-        rec.stop();
-      } catch {
-        window.clearTimeout(timeout);
-        resolve();
-      }
-    });
-
+    await recordingStopped;
     await this.releaseDevices();
     await this.flushAudio();
+    if (this.recordedChunks.length) {
+      const blob = new Blob(this.recordedChunks, { type: this.recordedChunks[0].type });
+      this.session = { ...this.session, hasAudio: true, audioMimeType: blob.type };
+      try {
+        await finishRecording(this.session.id, blob, this.savedChunks === this.recordedChunks.length);
+      } catch (error) {
+        this.logError(String(error), 'indexeddb');
+      }
+    }
 
     if (!this.hasGreeted) {
       removeSessionRecord(this.session.id);

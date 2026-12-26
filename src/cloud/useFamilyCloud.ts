@@ -179,14 +179,15 @@ export function useFamilyCloud(paused: boolean, onDeviceChanged: () => void): Fa
   };
 
   const getRecording = async (session: StorySession): Promise<Blob | null> => {
-    const local = await getAudioBlob(session.id);
+    // A blocked cache should not prevent using an existing cloud recording.
+    const local = await getAudioBlob(session.id).catch(() => null);
     if (local && local.size > 0) return local;
     const db = dbRef.current;
     const userId = userIdRef.current;
     if (!db || !userId || !session.hasAudio) return null;
     const { downloadRecording } = await import('./sync');
     const blob = await downloadRecording(db, userId, session);
-    if (blob) await saveAudioBlob(session.id, blob);
+    if (blob) await saveAudioBlob(session.id, blob).catch(() => undefined);
     return blob;
   };
 

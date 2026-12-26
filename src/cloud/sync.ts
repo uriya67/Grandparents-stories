@@ -60,7 +60,7 @@ async function syncSetup(db: SupabaseClient, userId: string): Promise<string> {
   if (!family && !firstTime) throw new DeletedElsewhereError();
   if (family && remoteReady && (firstTime || !changedHere || !isSetupComplete(local))) {
     const merged = { ...local, ...family.setup };
-    saveFamilySetup(merged);
+    if (!saveFamilySetup(merged)) throw new Error('Could not save family details locally.');
     saveMeta({ ...meta, setupSynced: setupFingerprint(merged) });
     return family.id;
   }

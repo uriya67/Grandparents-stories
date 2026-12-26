@@ -67,8 +67,9 @@ export function saveFamilySetup(setup: FamilySetup): boolean {
 // Never replace the most recent transcript with an older copy after a quota failure.
 // Let the family download it while the tab is open and retry saving on each write.
 let unsaved: StorySession[] | null = null;
+const unsavedAudio = new Map<string, Blob>();
 export function hasUnsavedSessions(): boolean {
-  return unsaved !== null;
+  return unsaved !== null || unsavedAudio.size > 0;
 }
 
 export function loadSessions(): StorySession[] {
@@ -196,7 +197,21 @@ export function saveAudioBlob(id: string, blob: Blob): Promise<void> {
   });
 }
 
+// Compact the journal into the original single-file format on a normal finish.
+// If the device is full, keep the recording downloadable until the tab closes.
+export async function finishRecording(id: string, blob: Blob, journalComplete: boolean): Promise<void> {
+  try {
+    await saveAudioBlob(id, blob);
+  } catch (error) {
+    if (journalComplete) return; // Every chunk is already on disk.
+    unsavedAudio.set(id, blob);
+    throw error;
+  }
+}
+
 export function getAudioBlob(id: string): Promise<Blob | null> {
+  const memory = unsavedAudio.get(id);
+  if (memory) return Promise.resolve(memory);
   return withAudioStore('readonly', store => {
     const file = store.get(id);
     const parts = store.getAll(chunks(id));
@@ -207,6 +222,7 @@ export function getAudioBlob(id: string): Promise<Blob | null> {
 }
 
 export function deleteAudioBlob(id: string): Promise<void> {
+  unsavedAudio.delete(id);
   return withAudioStore('readwrite', store => {
     store.delete(id);
     store.delete(chunks(id));
