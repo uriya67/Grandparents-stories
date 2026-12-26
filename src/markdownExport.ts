@@ -1,17 +1,16 @@
+import { forBook } from './live/privacy';
 import type { FamilySetup, StorySession, TranscriptTurn } from './types';
 
-const PRIVATE_PLACEHOLDER = '[A part was removed here at their request]';
+const PRIVATE_PLACEHOLDER = '[קטע פרטי הושמט. אין להשלים את החסר.]';
 
 /**
- * Cleanly join fragments and remove obvious standalone filler sounds without
+ * Normalize only whitespace and punctuation spacing without
  * altering or inventing any actual words.
  */
 export function cleanTranscriptText(text: string): string {
   return text
     .replace(/\s+/g, ' ')
     .replace(/\s+([,.!?;:])/g, '$1')
-    .replace(/(^|\s)(אממ+|אהה+|uh+|um+)(?=\s|$)/gi, '$1')
-    .replace(/\s+/g, ' ')
     .trim();
 }
 
@@ -29,7 +28,7 @@ function formatPeopleList(setup: FamilySetup): string {
   const list = setup.keyPeople
     .filter((p) => p.name.trim() || p.relation.trim())
     .map((p) => (p.relation.trim() ? `${p.name.trim()} (${p.relation.trim()})` : p.name.trim()));
-  return list.length > 0 ? list.join(', ') : 'not specified';
+  return list.length > 0 ? list.join(', ') : 'לא צוין';
 }
 
 function formatTurnBlocks(turns: TranscriptTurn[], preferredName: string): string {
@@ -47,8 +46,8 @@ function formatTurnBlocks(turns: TranscriptTurn[], preferredName: string): strin
     inPrivateBlock = false;
     const cleaned = cleanTranscriptText(turn.text);
     if (!cleaned) continue;
-    const label = turn.speakerRole === 'interviewer' ? 'Interviewer' : preferredName;
-    lines.push(`**${label}:** ${cleaned}`);
+    const label = turn.speakerRole === 'interviewer' ? 'המראיין' : preferredName;
+    lines.push(`**${label}:** ${cleaned}  \n(${turn.time})`);
   }
 
   return lines.join('\n\n');
@@ -59,6 +58,7 @@ function formatSessionSection(
   sessionNumber: number,
   setup: FamilySetup
 ): string {
+  session = forBook(session);
   const minutes = Math.max(1, Math.round(session.durationSeconds / 60));
   const preferredName =
     session.grandparentPreferredName?.trim() ||
@@ -71,36 +71,37 @@ function formatSessionSection(
       ? session.topics
           .map((t) => (t.summary.trim() ? `${t.topic.trim()}: ${t.summary.trim()}` : t.topic.trim()))
           .join('; ')
-      : 'none';
+      : 'אין';
 
   const gapsStr =
-    session.gaps.length > 0 ? session.gaps.map((g) => g.question.trim()).join('; ') : 'none';
+    session.gaps.length > 0 ? session.gaps.map((g) => g.question.trim()).join('; ') : 'אין';
 
-  const summaryStr = session.summary.trim() || 'Not summarized yet.';
+  const summaryStr = session.summary.trim() || (session.transcript.some(t => t.isPrivate) ? 'הושמט מטעמי פרטיות' : 'טרם נכתב');
   const conversationStr = formatTurnBlocks(session.transcript, preferredName);
 
   return [
-    `## Session ${sessionNumber} - ${session.dateLabel} ${session.startTimeLabel} (${minutes} min)`,
-    `Topics covered: ${topicsStr}`,
-    `Questions for the family: ${gapsStr}`,
-    `Summary: ${summaryStr}`,
-    '',
-    '### Conversation',
-    conversationStr || '(No conversation text recorded.)',
-  ].join('\n');
+    `## שיחה ${sessionNumber} - ${session.dateLabel} ${session.startTimeLabel} (${minutes} דקות)`,
+    `נושאים: ${topicsStr}`,
+    `שאלות פתוחות למשפחה: ${gapsStr}`,
+    `סיכום אוטומטי לבדיקה: ${summaryStr}`,
+    ...(session.status === 'in_progress' ? ['תיעוד חלקי בלבד'] : []),
+    '### תמליל',
+    conversationStr || '(אין תמליל)',
+  ].join('\n\n');
 }
 
 function buildProfileHeader(setup: FamilySetup): string {
   const fullName = setup.fullName.trim() || setup.preferredName.trim() || 'Grandparent';
-  const year = setup.birthYear.trim() || 'unknown';
-  const place = setup.birthplace.trim() || 'unknown';
-  const languages = setup.languages.trim() || 'Hebrew';
+  const year = setup.birthYear.trim() || 'לא ידוע';
+  const place = setup.birthplace.trim() || 'לא ידוע';
+  const languages = setup.languages.trim() || 'עברית';
   const keyPeople = formatPeopleList(setup);
 
   return [
-    `# Life stories of ${fullName}`,
-    `Profile: born ${year} in ${place}; languages: ${languages}; key people: ${keyPeople}.`,
-  ].join('\n');
+    `# סיפורי החיים של ${fullName}`,
+    `רקע מהמשפחה | שנת לידה ${year} · מקום לידה ${place} · שפות ${languages} · אנשים קרובים ${keyPeople}.`,
+    'הערות לעריכה | התמליל אוטומטי. יש לשמור על לשון המספר ועל אי־ודאות, לאמת שמות וציטוטים מול ההקלטה ולהשאיר סתירות פתוחות. שאלות המראיין, ההערות והסיכומים אינם עדות. אין להשלים קטעים שהושמטו.',
+  ].join('\n\n');
 }
 
 export function buildSingleSessionMarkdown(
@@ -110,10 +111,9 @@ export function buildSingleSessionMarkdown(
 ): string {
   return [
     buildProfileHeader(setup),
-    '',
     formatSessionSection(session, sessionNumber, setup),
     '',
-  ].join('\n');
+  ].join('\n\n');
 }
 
 export function buildAllSessionsMarkdown(sessions: StorySession[], setup: FamilySetup): string {
@@ -129,15 +129,7 @@ export function buildAllSessionsMarkdown(sessions: StorySession[], setup: Family
 }
 
 export function triggerTextDownload(filename: string, content: string, mimeType = 'text/markdown;charset=utf-8'): void {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  triggerBlobDownload(filename, new Blob([content], { type: mimeType }));
 }
 
 export function triggerBlobDownload(filename: string, blob: Blob): void {

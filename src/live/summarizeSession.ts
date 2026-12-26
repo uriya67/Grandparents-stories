@@ -1,3 +1,4 @@
+import { forBook } from './privacy';
 import { cleanTranscriptText } from '../markdownExport';
 import type { StorySession } from '../types';
 
@@ -6,16 +7,12 @@ import type { StorySession } from '../types';
  * from the server-side /api/summarize endpoint, excluding private turns.
  */
 export async function generateSessionSummary(session: StorySession): Promise<string> {
-  const publicTurns = session.transcript
-    .filter((t) => !t.isPrivate)
+  const publicTurns = forBook(session).transcript
+    .filter((t) => !t.isPrivate && t.speakerRole === 'grandparent')
     .map((t) => {
       const cleaned = cleanTranscriptText(t.text);
       if (!cleaned) return '';
-      const label =
-        t.speakerRole === 'interviewer'
-          ? 'Interviewer'
-          : session.grandparentPreferredName || 'Grandparent';
-      return `${label}: ${cleaned}`;
+      return cleaned;
     })
     .filter(Boolean);
 

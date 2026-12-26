@@ -1,3 +1,4 @@
+import { forBook } from './live/privacy';
 import { LANGUAGE_OPTIONS } from './config';
 import type { FamilySetup, StorySession } from './types';
 
@@ -24,6 +25,7 @@ function formatStartLanguage(code: string): string {
 
 export function buildPreviousSessionsSummary(sessions: StorySession[]): string {
   const withContent = sessions
+    .map(forBook)
     .filter((s) => s.summary.trim() || s.topics.length > 0)
     .slice()
     .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
@@ -45,7 +47,7 @@ export function buildPreviousSessionsSummary(sessions: StorySession[]): string {
       }
       return parts.join(': ');
     })
-    .join('\n');
+    .join('\n').slice(-5000);
 }
 
 export function buildSystemInstruction(

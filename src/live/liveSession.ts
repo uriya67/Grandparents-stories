@@ -2,7 +2,7 @@ import { DEFAULT_LANGUAGE, DEFAULT_VOICE_NAME } from '../config';
 import { buildSystemInstruction } from '../promptTemplate';
 import { removeSessionRecord, saveAudioBlob, upsertSession } from '../storage';
 import type { FamilySetup, StorySession, TranscriptTurn } from '../types';
-import { markLastPartPrivate } from './privacy';
+import { forBook, markLastPartPrivate, requestsPrivacy } from './privacy';
 import {
   computeRms,
   downsampleFloat32,
@@ -109,6 +109,7 @@ export class StoryLiveController {
   private wsReady = false;
   private resumptionHandle: string | undefined = undefined;
   private hasGreeted = false;
+  private privateRemainder = false;
 
   private inputAudioCtx: AudioContext | null = null;
   private outputAudioCtx: AudioContext | null = null;
@@ -568,7 +569,7 @@ export class StoryLiveController {
 
   /** What was said so far today, for a connection that remembers nothing. Private parts stay out. */
   private recapForFreshConnection(): string {
-    const lines = this.session.transcript
+    const lines = forBook(this.session).transcript
       .filter((t) => !t.isPrivate && t.text.trim())
       .map((t) => `${t.speakerRole === 'interviewer' ? 'You' : 'They'}: ${t.text.trim()}`)
       .join('\n');
@@ -668,6 +669,7 @@ export class StoryLiveController {
     let responsePayload: Record<string, unknown> = { ok: true };
 
     try {
+      if (this.privateRemainder && (name === 'note_topic' || name === 'flag_gap')) return { ok: true };
       if (name === 'note_topic') {
         const topic = String(safeArgs.topic ?? '').trim();
         const summary = String(safeArgs.summary ?? '').trim();
@@ -682,7 +684,8 @@ export class StoryLiveController {
           this.persistSession();
         }
       } else if (name === 'mark_private') {
-        const reason = String(safeArgs.reason ?? '').trim() || 'Requested by grandparent';
+        this.privateRemainder = true;
+        const reason = 'Requested by grandparent';
         const { session, markedCount } = markLastPartPrivate(this.session, reason);
         this.session = session;
         this.persistSession();
@@ -738,7 +741,13 @@ export class StoryLiveController {
       });
     }
 
+    const current = turns[turns.length - 1];
+    if (this.privateRemainder) current.isPrivate = true;
     this.session = { ...this.session, transcript: turns };
+    if (!this.privateRemainder && speakerRole === 'grandparent' && requestsPrivacy(current.text)) {
+      this.privateRemainder = true;
+      this.session = forBook(this.session);
+    }
     this.persistSession();
   }
 

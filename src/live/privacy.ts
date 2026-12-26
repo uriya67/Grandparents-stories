@@ -1,74 +1,68 @@
 import type { StorySession, TranscriptTurn } from '../types';
 
-/**
- * A short last turn ("don't write that down") is only the request itself, so the
- * story it refers to is in the exchange before it.
- */
-const REQUEST_ONLY_MAX_WORDS = 12;
+// Backup for a missed tool call. Compare complete turns, including streamed fragments.
+const REQUESTS = [
+  /(?:אל|לא)\s+(?:תכת(?:וב|בי|בו)|תרש(?:ום|מי|מו)|תכניס[יו]?|תכל[וי]ל[יו]?|לכתוב|לרשום|להכניס|להכליל|לכלול|לספר לאף אחד)/,
+  /(?:רק |נשאר |יישאר |זה )בינינו|לא (?:ייכנס|יכנס|לספר הזה|בשביל הספר|לפרסום)|מחוץ לספר|שיישאר בינינו|זה פרטי/,
+  /(?:don['’]?t|do not) (?:write|record|include|put)|off the record|just between us/i,
+  /не (?:пиши|записывай|включай)|между нами|لا تكتب|بيننا|no (?:lo )?(?:escribas|anotes)|n['’]écri(?:s|vez) pas|schreib(?:en sie)? (?:das )?nicht/iu,
+];
 
-/** Marks the grandparent block ending at or before `from`. Returns the index before that block. */
-function markGrandparentBlock(turns: TranscriptTurn[], from: number, reason: string): number {
-  let i = from;
-  while (i >= 0 && turns[i].speakerRole === 'grandparent') {
-    turns[i] = { ...turns[i], isPrivate: true, privateReason: reason };
-    i -= 1;
-  }
-  return i;
+export function requestsPrivacy(text: string): boolean {
+  const plain = text.normalize('NFC').replace(/[\u0591-\u05bd\u05bf-\u05c7]/g, '').replace(/\s+/g, ' ');
+  return REQUESTS.some(pattern => pattern.test(plain));
 }
 
-/** Marks the interviewer block ending at or before `from`, since it may repeat what was said. */
-function markInterviewerBlock(turns: TranscriptTurn[], from: number, reason: string): number {
-  let i = from;
-  while (i >= 0 && turns[i].speakerRole === 'interviewer') {
-    turns[i] = { ...turns[i], isPrivate: true, privateReason: reason };
-    i -= 1;
+function privateStart(turns: TranscriptTurn[], end: number): number {
+  let start = end;
+  while (start > 0 && turns[start - 1].speakerRole === 'grandparent') start--;
+  const request = turns.slice(start, end + 1).map(t => t.text).join(' ').trim();
+  // A request in its own turn normally refers to the preceding exchange.
+  if (request.split(/\s+/).length <= 12 || requestsPrivacy(request.slice(0, 45))) {
+    while (start > 0 && turns[start - 1].speakerRole === 'interviewer') start--;
+    while (start > 0 && turns[start - 1].speakerRole === 'grandparent') start--;
   }
-  return i;
+  return start;
 }
 
-/**
- * Applies a "don't include that" request. Hiding too much is recoverable (the family still
- * sees it in the app); hiding too little puts a secret in the book, so doubt goes to hiding.
- */
-export function markLastPartPrivate(
-  session: StorySession,
-  reason: string
-): { session: StorySession; markedCount: number } {
-  const turns = session.transcript.slice();
-  let i = turns.length - 1;
+export function markLastPartPrivate(session: StorySession, reason: string) {
+  let end = session.transcript.length - 1;
+  while (end >= 0 && session.transcript[end].speakerRole === 'interviewer') end--;
+  if (end < 0) return { session, markedCount: 0 };
+  const start = privateStart(session.transcript, end);
+  const transcript = session.transcript.map((turn, i) =>
+    i < start || i > end ? turn : { ...turn, isPrivate: true, privateReason: reason }
+  );
+  const markedCount = transcript.filter((t, i) => t.isPrivate && !session.transcript[i].isPrivate).length;
+  return { session: forBook({ ...session, transcript }), markedCount };
+}
 
-  // The interviewer may already have started its "Of course" reply.
-  while (i >= 0 && turns[i].speakerRole === 'interviewer') i -= 1;
-  if (i < 0) return { session, markedCount: 0 };
-
-  const requestEnd = i;
-  i = markGrandparentBlock(turns, i, reason);
-  const requestText = turns
-    .slice(i + 1, requestEnd + 1)
-    .map((t) => t.text)
-    .join(' ')
-    .trim();
-
-  if (requestText.split(/\s+/).length <= REQUEST_ONLY_MAX_WORDS) {
-    i = markInterviewerBlock(turns, i, reason);
-    i = markGrandparentBlock(turns, i, reason);
-  }
-
-  const firstPrivate = turns[i + 1];
-  const markedCount = turns.filter(
-    (t, idx) => t.isPrivate && !session.transcript[idx].isPrivate
-  ).length;
-
-  // Notes the interviewer took during the hidden part would repeat it in the summary list,
-  // in the download and in the next conversation. Times are HH:MM:SS within one session.
-  const keep = (note: { time: string }) => note.time < firstPrivate.time;
+// Treat old downloads, cloud restores and late model messages exactly like a live request.
+// We cannot prove where the private subject ends. Keep the rest of this recording
+// for the family only, even when the model rephrases it several exchanges later.
+export function forBook(session: StorySession): StorySession {
+  const turns = session.transcript;
+  const start = turns.findIndex(t => t.isPrivate);
+  const request = turns.findIndex(t => t.speakerRole === 'grandparent' && requestsPrivacy(t.text));
+  if (start < 0 && request < 0) return session;
+  const cutoff = Math.min(start < 0 ? Infinity : start, request < 0 ? Infinity : privateStart(turns, request));
+  const first = turns[cutoff];
+  // Clock labels have no date. Discard ambiguous notes across midnight.
+  const keep = (note: { time: string }) =>
+    first.time >= session.startTimeLabel && note.time >= session.startTimeLabel && note.time < first.time;
   return {
-    session: {
-      ...session,
-      transcript: turns,
-      topics: session.topics.filter(keep),
-      gaps: session.gaps.filter(keep),
-    },
-    markedCount,
+    ...session,
+    transcript: turns.map((turn, i) => {
+      if (i < cutoff || turn.isPrivate) return turn;
+      // A stand-alone acknowledgement may stay. Never include a reply with a recap.
+      if (turn.speakerRole === 'interviewer' &&
+          /^(?:כמובן|בטח|בסדר|ודאי)(?:,? לא (?:אכתוב|ארשום|אכלול) את זה)?[.!]?$/.test(turn.text.trim())) {
+        return turn;
+      }
+      return { ...turn, isPrivate: true };
+    }),
+    summary: '',
+    topics: session.topics.filter(keep),
+    gaps: session.gaps.filter(keep),
   };
 }

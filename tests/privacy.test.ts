@@ -97,3 +97,41 @@ test('notes taken during the hidden part are removed, earlier notes stay', () =>
 test('nothing to hide yet', () => {
   assert.equal(markLastPartPrivate(session([['bot', 'שלום', '12:00:00']]), 'x').markedCount, 0);
 });
+
+import { buildSingleSessionMarkdown } from '../src/markdownExport';
+import { buildPreviousSessionsSummary } from '../src/promptTemplate';
+import { generateSessionSummary } from '../src/live/summarizeSession';
+
+for (const request of ['אַל תִּכְתְּבִי את זה', 'זה רק בינינו', 'Don’t write this down', 'не записывай']) {
+  test(`transcript fallback protects both exports, recap and summary input: ${request}`, async t => {
+    const s = session([
+      ['saba', 'אהבתי את הים', '12:00:01'],
+      ['bot', 'האם גרת בחיפה?', '12:00:04'],
+      ['saba', 'SECRET', '12:01:01'],
+      ['bot', 'SECRET?', '12:01:20'],
+      ['saba', request, '12:01:23'],
+      ['bot', 'כמובן, לא אספר על SECRET', '12:01:24'],
+      ['saba', 'SECRET', '12:01:25'],
+    ], {
+      summary: 'SECRET',
+      topics: [{ time: '12:02:00', topic: 'SECRET', summary: '' }],
+      gaps: [{ time: '12:02:01', question: 'SECRET' }],
+    });
+    for (const text of [download(s), buildSingleSessionMarkdown(s, 1, setup), buildPreviousSessionsSummary([s])]) {
+      assert.doesNotMatch(text, /SECRET/);
+    }
+    assert.match(download(s), /אהבתי את הים/);
+    t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+      assert.equal(JSON.parse(String(init.body)).transcript, 'אהבתי את הים');
+      return Response.json({ summary: 'אהבת הים' });
+    });
+    assert.equal(await generateSessionSummary(s), 'אהבת הים');
+    assert.equal(s.transcript[2].text, 'SECRET');
+  });
+}
+
+test('a private flag on a restored turn suppresses stale derivatives and later replies', () => {
+  const s = session([['saba', 'SECRET', '12:01:00'], ['bot', 'SECRET', '12:01:09']], { summary: 'SECRET' });
+  s.transcript[0].isPrivate = true;
+  assert.doesNotMatch(download(s), /SECRET/);
+});
