@@ -265,3 +265,47 @@ main[tabindex="-1"]:focus { outline: none; }
   .frontispiece .orchard { width: min(60%, 26svh); }
   .prep-fields > :not(:last-child) { margin-block-end: 1rem; }
 }
+
+/* A single action at arm's length */
+.talk-cover {
+  display: grid;
+  align-content: center;
+  align-items: center;
+  grid-template-columns: 1fr 46%;
+  gap: 6%;
+  padding-block: 2rem;
+}
+.talk-cover .orchard { grid-area: 1 / 2; }
+.talk-copy { display: grid; gap: 1.75rem; }
+.talk-copy:only-child { grid-column: 1 / -1; max-width: 42rem; margin-inline: auto; }
+.talk-copy h1 { font-size: calc(var(--talk) * 2.15); }
+.start-talk {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .55em;
+  min-height: 96px;
+  padding: 1rem;
+  border-radius: 1rem;
+  background: var(--cloth);
+  color: var(--on-cloth);
+  font-size: calc(var(--talk) * 1.25);
+  font-weight: 700;
+  line-height: 1.25;
+}
+.start-talk:hover { background: var(--cloth-deep); }
+.start-talk svg { flex: none; }
+[data-contrast='high'] .start-talk { background: var(--thread); border: 3px solid black; color: black; }
+.live-page { padding-block-start: 4svh; }
+.live-page svg { height: clamp(64px, 17svh, 175px); }
+@media (max-width: 860px) {
+  .talk-cover { grid-template-columns: 1fr; gap: 1.3rem; padding-block: 1rem 2rem; text-align: center; }
+  .talk-cover .orchard { grid-area: auto; width: min(80%, 36svh); margin-inline: auto; }
+  .talk-copy { gap: 1.25rem; }
+  .talk-copy h1 { font-size: calc(var(--talk) * 1.8); }
+  .talk-copy svg { margin-inline: auto; }
+  .start-talk svg { margin-inline: 0; }
+}
+@media (max-height: 650px) and (max-width: 860px) {
+  .talk-cover .orchard { display: none; }
+}

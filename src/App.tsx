@@ -176,14 +176,14 @@ function AppContent() {
 
   if (activeTab === 'talk') {
     return (
-      <div className="on-cloth flex min-h-dvh flex-col bg-cloth text-on-cloth">
+      <div className="flex min-h-dvh flex-col bg-page text-cloth">
         {/* One quiet way out, hidden while talking: leaving the screen ends the conversation */}
         {!isTalking && (
-          <header className="flex justify-end px-6 pt-3">
+          <header className="album-width flex justify-end pt-2">
             <button
               type="button"
               onClick={() => setActiveTab('sessions')}
-              className="min-h-14 text-[24px] font-semibold text-on-cloth-soft underline decoration-2 underline-offset-8"
+              className="min-h-14 text-[24px] font-semibold text-cloth underline decoration-2 underline-offset-8"
             >
               לאזור המשפחה
             </button>
