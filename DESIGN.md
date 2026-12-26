@@ -1,25 +1,16 @@
-# Design
+# A Hebrew family album
 
-**Product.** A grandparent presses one button and tells their life aloud. The family gets the recording, the words and a book.
-**Use.** A phone in the hand or a tablet on the living room table, in daylight, by someone who may see and hear less well. The family fills in details on a phone.
-**Character.** Sturdy, warm, plainspoken.
-**Bright spot.** The yellow button, and the yellow thread that moves with the voice.
-**Signature.** The family's book, drawn from its short edge (`BookBlock`). Each conversation is one sewn section, as thick as the talk was long. A Hebrew book has its spine on the right.
+A family prepares the interview on a phone. Someone hands the device to a grandparent. From there one press should be enough, even at arm’s length or in bright daylight.
 
-## Two sides
+## The cover and the page
 
-- **Cloth** (`bg-cloth`): the grandparent's screens. Deep berry bookcloth, white text, one yellow button, one quiet link to the family area. Nothing below 24px; tablets get 1.3 times that.
-- **Page** (`bg-page`): the family's screens. White, divided by hairlines and space. Cloth color only for the main action.
+- A local print of an orange tree, a path and a hillside by the sea anchors the family album. It is a place to start remembering, never a claim about the narrator’s life. Use it once at a time, with unprinted space around it.
+- The family works on warm ivory paper with deep green ink, ruled sections and a compact book mark. Put the two required names and the form of address first. Group the optional prompts under their own descriptive headings. Keep saving, cloud consent and deletion distinct.
+- The talk cover uses the same landscape and a personal title. One large start action, one quiet way back to the family. During speech, switch to dark green with white type, a yellow thread that follows the sound and a single end control. Leave the last spoken prompt legible for people who miss a word.
+- Keep the short-edge view of the Hebrew book in the archive and after a conversation. Its spine is on the right. A section slides in as a recording joins the book. No ambient animation. Respect reduced motion.
 
-Tokens are in `src/index.css`. The strong-colors mode replaces them with black, white and yellow.
+## Type and interaction
 
-## Type
+Suez One for titles, Noto Sans Hebrew for continuous text and controls, shipped locally. Hebrew RTL with isolated times, names and mixed-language passages. At least 24px on the talk screen, larger at tablet distance. Controls at least 44px, 56px for grandparents. High contrast uses black, white and yellow. Focus always visible.
 
-Suez One for the book's title and the few large lines on cloth. Noto Sans Hebrew for everything else. Both ship with the app, so no request goes to Google Fonts.
-
-## Rules
-
-- No cream paper, stock photos, card grids, icons as decoration, or looping animation. The thread moves only when somebody is heard.
-- Movement: the thread, and the new section sliding into the book when a conversation ends. Both respect reduced motion.
-- Buttons say the action in the infinitive: "להתחיל לדבר", "לשמור". Never technical words on cloth.
-- Every control is at least 44px, 56px on cloth.
+Write short, specific Hebrew. Keep failures and confirmations inline. Tell families that the complete audio and the edited book file have different audiences. Never claim a save succeeded if storage failed.
