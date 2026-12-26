@@ -6,7 +6,7 @@ import { CloudSection } from './CloudSection';
 
 interface FamilySetupScreenProps {
   initialSetup: FamilySetup;
-  onSave: (setup: FamilySetup) => void;
+  onSave: (setup: FamilySetup) => boolean;
   cloud: FamilyCloud;
   onDeleteEverything: () => Promise<void>;
 }
@@ -57,6 +57,7 @@ export function FamilySetupScreen({
   }));
   const [dirty, setDirty] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [failed, setFailed] = useState(false);
   const baseId = useId();
 
   const updateField = <K extends keyof FamilySetup>(key: K, value: FamilySetup[K]) => {
@@ -66,15 +67,16 @@ export function FamilySetupScreen({
   };
 
   const save = () => {
-    onSave({
+    const ok = onSave({
       ...form,
       fullName: form.fullName.trim(),
       preferredName: form.preferredName.trim(),
       keyPeople: form.keyPeople.filter((p) => p.name.trim() || p.relation.trim()),
       sensitiveTopics: form.sensitiveTopics.filter((t) => t.topic.trim() || t.handlingNote.trim()),
     });
-    setDirty(false);
-    setSaved(true);
+    setDirty(!ok);
+    setFailed(!ok);
+    setSaved(ok);
   };
 
   const field = (
@@ -324,7 +326,8 @@ export function FamilySetupScreen({
             לשמור
           </button>
           <span role="status" className="font-semibold text-done">
-            {saved ? 'נשמר' : ''}
+            {saved && 'נשמר במכשיר'}
+            {failed && <span className="text-alert">השמירה לא הצליחה. כדאי לפנות מקום ולנסות שוב.</span>}
           </span>
         </div>
       </form>

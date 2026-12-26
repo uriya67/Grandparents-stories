@@ -9,6 +9,7 @@ import {
   clearFamilyFromDevice,
   deleteAudioBlob,
   isSetupComplete,
+  hasUnsavedSessions,
   loadAccessibilityPrefs,
   loadFamilySetup,
   loadSessions,
@@ -65,9 +66,10 @@ function AppContent() {
   const cloud = useFamilyCloud(isTalking, reloadFromDevice);
 
   const handleSaveSetup = (next: FamilySetup) => {
+    if (!saveFamilySetup(next)) return false;
     setSetup(next);
-    saveFamilySetup(next);
     cloud.saveSoon();
+    return true;
   };
 
   const handleDeleteEverything = async () => {
@@ -86,7 +88,13 @@ function AppContent() {
     });
   };
 
+  const summarizing = useRef(new Set<string>());
   const runSummarization = async (session: StorySession) => {
+    // A retry queued at startup or an outstanding request must never resurrect a deletion.
+    const stillHere = () => loadSessions().some(s => s.id === session.id &&
+      JSON.stringify(s.transcript) === JSON.stringify(session.transcript));
+    if (summarizing.current.has(session.id) || !stillHere()) return;
+    summarizing.current.add(session.id);
     const loadingSession: StorySession = { ...session, summaryStatus: 'loading' };
     upsertSession(loadingSession);
     handleSessionUpdate(loadingSession);
@@ -94,6 +102,7 @@ function AppContent() {
     try {
       const { generateSessionSummary } = await import('./live/summarizeSession');
       const summary = await generateSessionSummary(loadingSession);
+      if (!stillHere()) return;
       const readySession: StorySession = {
         ...loadingSession,
         summary,
@@ -103,6 +112,7 @@ function AppContent() {
       handleSessionUpdate(readySession);
       cloud.saveSoon();
     } catch (err) {
+      if (!stillHere()) return;
       const msg = err instanceof Error ? err.message : String(err);
       console.error('[SabaSavtaStories] Summary generation failed:', msg);
       const erroredSession: StorySession = {
@@ -119,6 +129,8 @@ function AppContent() {
       };
       upsertSession(erroredSession);
       handleSessionUpdate(erroredSession);
+    } finally {
+      summarizing.current.delete(session.id);
     }
   };
 
@@ -219,6 +231,11 @@ function AppContent() {
         </div>
       </header>
 
+      {hasUnsavedSessions() && (
+        <p role="alert" className="mx-auto max-w-5xl px-5 py-3 font-bold text-alert">
+          אין מקום לשמור את כל השיחות במכשיר. לפני שסוגרים את הדף, כדאי להוריד את הקובץ לספר ואת ההקלטות.
+        </p>
+      )}
       {activeTab === 'setup' ? (
         <FamilySetupScreen
           key={setupVersion}

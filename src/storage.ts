@@ -54,15 +54,25 @@ export function loadFamilySetup(): FamilySetup {
   }
 }
 
-export function saveFamilySetup(setup: FamilySetup): void {
+export function saveFamilySetup(setup: FamilySetup): boolean {
   try {
     localStorage.setItem(SETUP_KEY, JSON.stringify(setup));
+    return true;
   } catch (err) {
     console.error('Failed to save family setup to localStorage:', err);
+    return false;
   }
 }
 
+// Never replace the most recent transcript with an older copy after a quota failure.
+// Let the family download it while the tab is open and retry saving on each write.
+let unsaved: StorySession[] | null = null;
+export function hasUnsavedSessions(): boolean {
+  return unsaved !== null;
+}
+
 export function loadSessions(): StorySession[] {
+  if (unsaved) return unsaved;
   try {
     const raw = localStorage.getItem(SESSIONS_KEY);
     if (!raw) return [];
@@ -86,8 +96,10 @@ export function loadSessions(): StorySession[] {
 export function saveSessions(sessions: StorySession[]): void {
   try {
     localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions));
+    unsaved = null;
   } catch (err) {
-    console.error('Failed to save sessions to localStorage:', err);
+    if (!unsaved) console.error('Failed to save sessions to localStorage:', err);
+    unsaved = sessions;
   }
 }
 
@@ -146,42 +158,59 @@ function openAudioDB(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveAudioBlob(sessionId: string, blob: Blob): Promise<void> {
+// String keys still hold legacy recordings and downloads. Composite keys keep
+// recorder chunks in numeric order, without rewriting a growing file every time.
+function chunks(id: string) {
+  return IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]);
+}
+
+async function withAudioStore<T>(
+  mode: IDBTransactionMode,
+  run: (store: IDBObjectStore) => () => T
+): Promise<T> {
   const db = await openAudioDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(AUDIO_STORE, 'readwrite');
-    const store = tx.objectStore(AUDIO_STORE);
-    const req = store.put(blob, sessionId);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error || new Error('Failed to store audio blob.'));
-    tx.oncomplete = () => db.close();
-    tx.onerror = () => db.close();
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(AUDIO_STORE, mode);
+      tx.onabort = () => reject(tx.error ?? new Error('Recording transaction aborted.'));
+      const result = run(tx.objectStore(AUDIO_STORE));
+      tx.oncomplete = () => resolve(result());
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export function saveAudioChunk(id: string, sequence: number, blob: Blob): Promise<void> {
+  return withAudioStore('readwrite', store => {
+    store.put(blob, [id, sequence]);
+    return () => undefined;
   });
 }
 
-export async function getAudioBlob(sessionId: string): Promise<Blob | null> {
-  const db = await openAudioDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(AUDIO_STORE, 'readonly');
-    const store = tx.objectStore(AUDIO_STORE);
-    const req = store.get(sessionId);
-    req.onsuccess = () => resolve((req.result as Blob) || null);
-    req.onerror = () => reject(req.error || new Error('Failed to read audio blob.'));
-    tx.oncomplete = () => db.close();
-    tx.onerror = () => db.close();
+export function saveAudioBlob(id: string, blob: Blob): Promise<void> {
+  return withAudioStore('readwrite', store => {
+    store.put(blob, id);
+    store.delete(chunks(id));
+    return () => undefined;
   });
 }
 
-export async function deleteAudioBlob(sessionId: string): Promise<void> {
-  const db = await openAudioDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(AUDIO_STORE, 'readwrite');
-    const store = tx.objectStore(AUDIO_STORE);
-    const req = store.delete(sessionId);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error || new Error('Failed to delete audio blob.'));
-    tx.oncomplete = () => db.close();
-    tx.onerror = () => db.close();
+export function getAudioBlob(id: string): Promise<Blob | null> {
+  return withAudioStore('readonly', store => {
+    const file = store.get(id);
+    const parts = store.getAll(chunks(id));
+    return () => file.result ?? (parts.result.length
+      ? new Blob(parts.result, { type: parts.result[0].type })
+      : null);
+  });
+}
+
+export function deleteAudioBlob(id: string): Promise<void> {
+  return withAudioStore('readwrite', store => {
+    store.delete(id);
+    store.delete(chunks(id));
+    return () => undefined;
   });
 }
 
@@ -190,5 +219,6 @@ export async function clearFamilyFromDevice(): Promise<void> {
   const ids = loadSessions().map((s) => s.id);
   localStorage.removeItem(SETUP_KEY);
   localStorage.removeItem(SESSIONS_KEY);
+  unsaved = null;
   await Promise.all(ids.map((id) => deleteAudioBlob(id)));
 }
