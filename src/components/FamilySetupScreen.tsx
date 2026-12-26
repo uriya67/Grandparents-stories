@@ -1,3 +1,4 @@
+import { Orchard } from './Album';
 import React, { useId, useState } from 'react';
 import type { FamilyCloud } from '../cloud/useFamilyCloud';
 import { LANGUAGE_OPTIONS, VOICE_OPTIONS } from '../config';
@@ -8,11 +9,12 @@ interface FamilySetupScreenProps {
   initialSetup: FamilySetup;
   onSave: (setup: FamilySetup) => boolean;
   cloud: FamilyCloud;
+  onContinue: () => void;
   onDeleteEverything: () => Promise<void>;
 }
 
 const INPUT =
-  'w-full min-h-13 rounded-lg border border-field-line bg-page px-4 py-3 text-ink focus-visible:outline-offset-0';
+  'w-full min-h-13 rounded-lg border border-field-line bg-[var(--paper)] px-4 py-3 text-ink focus-visible:outline-offset-0';
 const QUIET_BUTTON =
   'min-h-12 font-semibold text-cloth underline decoration-1 underline-offset-6 hover:decoration-2';
 
@@ -26,13 +28,19 @@ function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section className="grid gap-x-12 gap-y-6 border-t border-rule py-10 lg:grid-cols-[15rem_1fr]">
-      <div className="space-y-2">
-        <h2 className="text-2xl font-bold">{title}</h2>
-        {note && <p className="text-base text-ink-soft">{note}</p>}
+    <details className="prep-section">
+      <summary className="flex items-center justify-between gap-4">
+        <h3 className="text-xl font-semibold">{title}</h3>
+        <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <path d="M4 12h16" /><path className="vertical" d="M12 4v16" />
+        </svg>
+      </summary>
+      <div className="space-y-5 pb-8">
+        {note && <p className="text-ink-soft">{note}</p>}
+        {children}
       </div>
-      <div className="space-y-6">{children}</div>
-    </section>
+    </details>
   );
 }
 
@@ -43,6 +51,7 @@ type TextKey = {
 export function FamilySetupScreen({
   initialSetup,
   onSave,
+  onContinue,
   cloud,
   onDeleteEverything,
 }: FamilySetupScreenProps) {
@@ -57,6 +66,7 @@ export function FamilySetupScreen({
   }));
   const [dirty, setDirty] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [missing, setMissing] = useState(false);
   const [failed, setFailed] = useState(false);
   const baseId = useId();
 
@@ -77,6 +87,7 @@ export function FamilySetupScreen({
     setDirty(!ok);
     setFailed(!ok);
     setSaved(ok);
+    return ok;
   };
 
   const field = (
@@ -84,6 +95,7 @@ export function FamilySetupScreen({
     label: string,
     options: {
       example?: string;
+      placeholder?: string;
       required?: boolean;
       rows?: number;
       numeric?: boolean;
@@ -95,6 +107,8 @@ export function FamilySetupScreen({
       id,
       value: form[key],
       required: options.required,
+      placeholder: options.placeholder,
+      'aria-invalid': missing && options.required && !form[key].trim(),
       'aria-describedby': options.example ? `${id}-example` : undefined,
       className: INPUT,
       onChange: (
@@ -117,7 +131,7 @@ export function FamilySetupScreen({
         ) : options.rows ? (
           <textarea {...common} rows={options.rows} />
         ) : (
-          <input {...common} type="text" inputMode={options.numeric ? 'numeric' : undefined} />
+          <input {...common} type="text" pattern={options.required ? ".*\\S.*" : undefined} inputMode={options.numeric ? 'numeric' : undefined} />
         )}
         {options.example && (
           <p id={`${id}-example`} className="text-base text-ink-soft">
@@ -190,145 +204,185 @@ export function FamilySetupScreen({
   const isFemale = form.genderForm === 'female';
 
   return (
-    <main className="mx-auto max-w-5xl px-5 pt-10 pb-16">
-      <h1 className="text-4xl font-bold">הגדרות משפחה</h1>
-      <p className="mt-3 mb-10 max-w-[62ch] text-ink-soft">
-        ממלאים פעם אחת, וככה המראיין יודע מה לשאול. חובה למלא רק שני שמות.
-      </p>
-
-      <form
+    <main tabIndex={-1} className="album-width pb-16">
+      <form noValidate
         onSubmit={(e) => {
           e.preventDefault();
-          save();
+          if (!form.fullName.trim() || !form.preferredName.trim()) {
+            setMissing(true);
+            const key = form.fullName.trim() ? 'preferredName' : 'fullName';
+            document.getElementById(`${baseId}-${key}`)?.focus();
+            return;
+          }
+          if (save()) onContinue();
         }}
-        // Leaving a field keeps what was typed, also without pressing the button
         onBlur={() => dirty && save()}
       >
-        <Section title="על מי הספר">
-          <div className="grid gap-6 sm:grid-cols-2">
-            {field('fullName', 'שם מלא (חובה)', { required: true })}
-            {field('preferredName', 'איך פונים אליהם (חובה)', {
-              required: true,
-              example: 'למשל: סבא אבי',
-            })}
-            {field('genderForm', 'לשון פנייה', {
-              choices: [
-                { value: 'male' satisfies GenderForm, label: 'זכר' },
-                { value: 'female' satisfies GenderForm, label: 'נקבה' },
-              ],
-            })}
-            {field('birthYear', 'שנת לידה', { numeric: true })}
-            {field('birthplace', 'מקום לידה')}
+        <div className="frontispiece">
+          <div className="prep-intro">
+            <h1 className="album-heading">על מי הספר?</h1>
+            <p className="mt-3 text-ink-soft">
+              להתחלה מספיקים שם מלא, כינוי ולשון פנייה. את השאר אפשר להשלים בהמשך.
+            </p>
           </div>
-        </Section>
-
-        <Section title="שפות">
-          <div className="grid gap-6 sm:grid-cols-2">
-            {field('languages', 'שפות שהם מדברים', { example: 'למשל: עברית, יידיש' })}
-            {field('startLanguage', 'באיזו שפה לפתוח', {
-              choices: LANGUAGE_OPTIONS.map((l) => ({ value: l.code, label: l.label })),
-            })}
-          </div>
-          <fieldset>
-            <legend className="font-semibold">הם מערבבים שפות באמצע משפט?</legend>
-            <div className="flex gap-8">
-              {[
-                { value: true, label: 'כן' },
-                { value: false, label: 'לא' },
-              ].map((option) => (
-                <label key={option.label} className="flex min-h-12 cursor-pointer items-center gap-3">
-                  <input
-                    type="radio"
-                    name="mixesLanguages"
-                    checked={form.mixesLanguages === option.value}
-                    onChange={() => updateField('mixesLanguages', option.value)}
-                    className="h-6 w-6"
-                  />
-                  {option.label}
-                </label>
-              ))}
+          <Orchard />
+          <div className="prep-fields space-y-6">
+            <div className="grid gap-x-5 gap-y-4 sm:grid-cols-2">
+              {field('fullName', 'שם מלא', { required: true, placeholder: 'למשל, רחל ברוש' })}
+              {field('preferredName', 'איך לקרוא בשיחה?', {
+                required: true, placeholder: 'למשל, סבתא רחל',
+              })}
             </div>
-          </fieldset>
-        </Section>
-
-        <Section title="אנשים חשובים" note="כדי שהמראיין יבין על מי מדברים.">
-          {pairs(
-            'keyPeople',
-            [
-              { field: 'name', label: 'שם' },
-              { field: 'relation', label: 'מי זה בשבילם' },
-            ],
-            'להוסיף אדם',
-            { name: '', relation: '' }
-          )}
-        </Section>
-
-        <Section title="על מה לדבר">
-          {field('keyPlacesAndDates', 'מקומות ושנים חשובים', {
-            rows: 2,
-            example: 'למשל: עלו לארץ ב-1951, עברו לחיפה ב-1968',
-          })}
-          {field('lovesToTalkAbout', 'על מה הם אוהבים לדבר', { rows: 2 })}
-          {field('familyHopes', 'מה הכי חשוב לכם שיהיה בספר', { rows: 2 })}
-          {field('sessionFocus', 'נושא לשיחה הבאה', {
-            example: 'למשל: הבית שבו גדלו. אפשר להשאיר ריק.',
-          })}
-        </Section>
-
-        <Section
-          title="נושאים רגישים"
-          note="המראיין מקבל את ההנחיות שלכם לכל נושא."
-        >
-          {pairs(
-            'sensitiveTopics',
-            [
-              { field: 'topic', label: 'נושא' },
-              { field: 'handlingNote', label: 'איך להתייחס' },
-            ],
-            'להוסיף נושא',
-            { topic: '', handlingNote: '' }
-          )}
-        </Section>
-
-        <Section title="המראיין">
-          <div className="grid gap-6 sm:grid-cols-2">
-            {field('voiceName', 'קול', {
-              choices: VOICE_OPTIONS.map((v) => ({
-                value: v.id,
-                label: `${v.description} (${v.id})`,
-              })),
-            })}
+            {missing && (!form.fullName.trim() || !form.preferredName.trim()) && (
+              <p role="alert" className="text-alert">כדי להמשיך צריך למלא את שני השמות.</p>
+            )}
+            <fieldset>
+              <legend className="mb-2 font-semibold">לשון פנייה</legend>
+              <div className="grid grid-cols-2 gap-5">
+                {(['male', 'female'] as GenderForm[]).map(gender => (
+                  <label key={gender} className="gender-option">
+                    <input type="radio" name="gender" value={gender} className="size-5 shrink-0"
+                      checked={form.genderForm === gender}
+                      onChange={() => updateField('genderForm', gender)} />
+                    {gender === 'male' ? 'זכר' : 'נקבה'}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-2">
+              <button type="submit" className="primary-action">
+                לשמור ולעבור לשיחה
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="24" fill="none" stroke="currentColor"
+                  strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 12H3m8-8-8 8 8 8" />
+                </svg>
+              </button>
+              <span role="status" className="text-base text-done">{saved && 'נשמר במכשיר'}</span>
+            </div>
+            {failed && <p role="alert" className="text-alert">השמירה לא הצליחה. כדאי לפנות מקום ולנסות שוב.</p>}
           </div>
-          {field('notes', 'שמיעה, קצב דיבור ומצב רוח', {
-            rows: 2,
-            example: 'למשל: שומעים טוב יותר לאט ובקול',
-          })}
-          {field('personality', 'אופי המראיין', {
-            rows: 2,
-            example: 'אם משאירים ריק: רגוע, סקרן ומכבד, כמו קרוב משפחה צעיר.',
-          })}
-        </Section>
+        </div>
 
-        <Section title="מי מהמשפחה מארגן">
-          <div className="grid gap-6 sm:grid-cols-2">
-            {field('familyMemberName', 'שם')}
-            {field('familyMemberRelation', isFemale ? 'מי זה בשביל סבתא' : 'מי זה בשביל סבא', {
-              example: 'למשל: הנכדה',
-            })}
+        <div className="prep-notes">
+          <div>
+            <h2 className="font-cover text-4xl text-cloth">לקראת השיחה</h2>
+            <p className="mt-3 max-w-[32ch] text-ink-soft">
+              כאן אפשר לספר למראיין מה כדאי לשאול ועל מה עדיף לדלג.
+            </p>
+            <p className="mt-4 max-w-[36ch] text-base text-ink-soft">
+              חשוב לוודא שיש הסכמה להקלטה ולתמלול דרך Google. קטעים פרטיים נשארים בהקלטה המשפחתית.
+            </p>
           </div>
-        </Section>
+          <div>
+            <Section title="שנת לידה ומקום לידה">
+              <div className="grid gap-6 sm:grid-cols-2">
+                {field('birthYear', 'שנת לידה', { numeric: true })}
+                {field('birthplace', 'מקום לידה')}
+              </div>
+            </Section>
+            <Section title="שפות ושפת פתיחה">
+              <div className="grid gap-6 sm:grid-cols-2">
+                {field('languages', 'שפות שהם מדברים', { example: 'למשל: עברית, יידיש' })}
+                {field('startLanguage', 'באיזו שפה לפתוח', {
+                  choices: LANGUAGE_OPTIONS.map((l) => ({ value: l.code, label: l.label })),
+                })}
+              </div>
+              <fieldset>
+                <legend className="font-semibold">הם מערבבים שפות באמצע משפט?</legend>
+                <div className="flex gap-8">
+                  {[
+                    { value: true, label: 'כן' },
+                    { value: false, label: 'לא' },
+                  ].map((option) => (
+                    <label key={option.label} className="flex min-h-12 cursor-pointer items-center gap-3">
+                      <input
+                        type="radio"
+                        name="mixesLanguages"
+                        checked={form.mixesLanguages === option.value}
+                        onChange={() => updateField('mixesLanguages', option.value)}
+                        className="h-6 w-6"
+                      />
+                      {option.label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            </Section>
 
-        <div className="sticky bottom-0 flex min-h-20 flex-wrap items-center gap-x-6 gap-y-2 border-t border-rule bg-page py-4">
-          <button
-            type="submit"
-            className="min-h-13 rounded-xl bg-cloth px-10 text-xl font-bold text-on-cloth hover:bg-cloth-deep"
-          >
-            לשמור
-          </button>
-          <span role="status" className="font-semibold text-done">
-            {saved && 'נשמר במכשיר'}
-            {failed && <span className="text-alert">השמירה לא הצליחה. כדאי לפנות מקום ולנסות שוב.</span>}
-          </span>
+            <Section title="אנשים חשובים" note="כדי שהמראיין יבין על מי מדברים.">
+              {pairs(
+                'keyPeople',
+                [
+                  { field: 'name', label: 'שם' },
+                  { field: 'relation', label: 'מי זה בשבילם' },
+                ],
+                'להוסיף אדם',
+                { name: '', relation: '' }
+              )}
+            </Section>
+
+            <Section title="נושאים וזיכרונות לשיחה">
+              {field('keyPlacesAndDates', 'מקומות ושנים חשובים', {
+                rows: 2,
+                example: 'למשל: עלו לארץ ב-1951, עברו לחיפה ב-1968',
+              })}
+              {field('lovesToTalkAbout', 'על מה הם אוהבים לדבר', { rows: 2 })}
+              {field('familyHopes', 'מה הכי חשוב לכם שיהיה בספר', { rows: 2 })}
+              {field('sessionFocus', 'נושא לשיחה הבאה', {
+                example: 'למשל: הבית שבו גדלו. אפשר להשאיר ריק.',
+              })}
+            </Section>
+
+            <Section
+              title="נושאים רגישים"
+              note="המראיין מקבל את ההנחיות שלכם לכל נושא."
+            >
+              {pairs(
+                'sensitiveTopics',
+                [
+                  { field: 'topic', label: 'נושא' },
+                  { field: 'handlingNote', label: 'איך להתייחס' },
+                ],
+                'להוסיף נושא',
+                { topic: '', handlingNote: '' }
+              )}
+            </Section>
+
+            <Section title="קול המראיין וקצב הדיבור">
+              <div className="grid gap-6 sm:grid-cols-2">
+                {field('voiceName', 'קול', {
+                  choices: VOICE_OPTIONS.map((v) => ({
+                    value: v.id,
+                    label: `${v.description} (${v.id})`,
+                  })),
+                })}
+              </div>
+              {field('notes', 'שמיעה, קצב דיבור ומצב רוח', {
+                rows: 2,
+                example: 'למשל: שומעים טוב יותר לאט ובקול',
+              })}
+              {field('personality', 'אופי המראיין', {
+                rows: 2,
+                example: 'אם משאירים ריק: רגוע, סקרן ומכבד, כמו קרוב משפחה צעיר.',
+              })}
+            </Section>
+
+            <Section title="מי מהמשפחה מארגן">
+              <div className="grid gap-6 sm:grid-cols-2">
+                {field('familyMemberName', 'שם')}
+                {field('familyMemberRelation', isFemale ? 'מי זה בשביל סבתא' : 'מי זה בשביל סבא', {
+                  example: 'למשל: הנכדה',
+                })}
+              </div>
+            </Section>
+
+            <div className="mt-5 flex flex-wrap items-center gap-4">
+              <button type="button" className={QUIET_BUTTON} onClick={save}>לשמור פרטים</button>
+              <span role="status" className={failed ? 'text-alert' : 'text-done'}>
+                {failed ? 'השמירה לא הצליחה' : saved && 'נשמר במכשיר'}
+              </span>
+            </div>
+          </div>
         </div>
       </form>
 

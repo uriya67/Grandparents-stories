@@ -1,3 +1,4 @@
+import { AlbumTitle, Microphone } from './components/Album';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { setupFingerprint } from './cloud/rows';
 import { useFamilyCloud } from './cloud/useFamilyCloud';
@@ -27,8 +28,8 @@ const TEXT_SIZE_PX: Record<TextSizeLevel, string> = {
 };
 
 const FAMILY_TABS: { id: AppTab; label: string }[] = [
-  { id: 'sessions', label: 'שיחות קודמות' },
-  { id: 'setup', label: 'הגדרות משפחה' },
+  { id: 'setup', label: 'פרטי המשפחה' },
+  { id: 'sessions', label: 'השיחות שלנו' },
 ];
 
 function AppContent() {
@@ -38,6 +39,11 @@ function AppContent() {
   const [activeTab, setActiveTab] = useState<AppTab>(() =>
     isSetupComplete(loadFamilySetup()) ? 'talk' : 'setup'
   );
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    document.querySelector<HTMLElement>('main')?.focus({ preventScroll: true });
+  }, [activeTab]);
 
   // While a conversation is live, the navigation is hidden: leaving the screen ends it.
   const [isTalking, setIsTalking] = useState(false);
@@ -200,8 +206,9 @@ function AppContent() {
   return (
     <div className="min-h-dvh bg-page text-ink">
       <header className="border-b border-rule">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-x-8 gap-y-2 px-5 py-3">
-          <nav aria-label="אזור המשפחה" className="flex gap-6">
+        <div className="album-bar album-width">
+          <AlbumTitle />
+          <nav aria-label="אזור המשפחה" className="flex justify-center gap-8">
             {FAMILY_TABS.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -212,7 +219,7 @@ function AppContent() {
                   aria-current={active ? 'page' : undefined}
                   className={`min-h-12 border-b-3 font-semibold ${
                     active
-                      ? 'border-cloth text-ink'
+                      ? 'border-[var(--sun)] text-cloth'
                       : 'border-transparent text-ink-soft hover:text-ink'
                   }`}
                 >
@@ -224,9 +231,9 @@ function AppContent() {
           <button
             type="button"
             onClick={() => setActiveTab('talk')}
-            className="min-h-12 rounded-xl bg-cloth px-5 font-semibold text-on-cloth hover:bg-cloth-deep"
+            className="talk-link inline-flex min-h-12 items-center justify-center gap-2 rounded-lg border-2 border-cloth px-5 font-bold text-cloth hover:bg-page-tint"
           >
-            למסך השיחה
+            <Microphone /> למסך השיחה
           </button>
         </div>
       </header>
@@ -241,6 +248,7 @@ function AppContent() {
           key={setupVersion}
           initialSetup={setup}
           onSave={handleSaveSetup}
+          onContinue={() => setActiveTab('talk')}
           cloud={cloud}
           onDeleteEverything={handleDeleteEverything}
         />
