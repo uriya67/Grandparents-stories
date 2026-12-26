@@ -3,17 +3,13 @@ import { cleanTranscriptText } from '../markdownExport';
 import type { StorySession } from '../types';
 
 /**
- * Requests a short factual summary (3 to 5 lines, only what was said, nothing invented)
+ * Requests a short factual summary (at most 5 lines, only what was said, nothing invented)
  * from the server-side /api/summarize endpoint, excluding private turns.
  */
 export async function generateSessionSummary(session: StorySession): Promise<string> {
   const publicTurns = forBook(session).transcript
     .filter((t) => !t.isPrivate && t.speakerRole === 'grandparent')
-    .map((t) => {
-      const cleaned = cleanTranscriptText(t.text);
-      if (!cleaned) return '';
-      return cleaned;
-    })
+    .map(t => cleanTranscriptText(t.text))
     .filter(Boolean);
 
   if (publicTurns.length === 0) {

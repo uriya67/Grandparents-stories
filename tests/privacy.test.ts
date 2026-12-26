@@ -135,3 +135,25 @@ test('a private flag on a restored turn suppresses stale derivatives and later r
   s.transcript[0].isPrivate = true;
   assert.doesNotMatch(download(s), /SECRET/);
 });
+
+test('protect a request split at a pause and an early tool note', () => {
+  const s = session([
+    ['saba', 'פרדס', '12:00:35'],
+    ['bot', 'ומה קרה אז?', '12:00:40'],
+    ['saba', 'SECRET', '12:01:20'],
+    ['bot', 'באמת?', '12:01:30'],
+    ['saba', 'בבקשה אל', '12:01:35'],
+    ['saba', 'תכתוב את זה', '12:01:40'],
+  ], {topics: [{time: '12:01:19', topic: 'SECRET', summary: ''}]});
+  assert.doesNotMatch(download(s), /SECRET/);
+  assert.match(download(s), /פרדס/);
+});
+
+test('never reuse notes with ambiguous clock times across midnight', () => {
+  const s = session([
+    ['saba', 'פרדס', '23:59:35'],
+    ['bot', 'ומה קרה אז?', '23:59:40'],
+    ['saba', 'SECRET אל תכתוב', '00:00:50'],
+  ], {startTimeLabel: '23:59', gaps: [{time: '00:00:10', question: 'SECRET'}]});
+  assert.doesNotMatch(download(s), /SECRET/);
+});

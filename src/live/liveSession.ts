@@ -76,6 +76,7 @@ interface ServerBridgeMessage {
   type: string;
   data?: string;
   text?: string;
+  finished?: boolean;
   handle?: string;
   message?: string;
   code?: number;
@@ -427,7 +428,10 @@ export class StoryLiveController {
     if (this.isEnding) return Promise.resolve();
 
     let systemInstruction = buildSystemInstruction(this.setup, this.previousSessions);
-    if (this.hasGreeted && !isResume) systemInstruction += this.recapForFreshConnection();
+    if (this.hasGreeted && !isResume) {
+      systemInstruction += this.recapForFreshConnection();
+      if (this.privateRemainder) systemInstruction += '\nThe rest of this session is private. Never recap or take notes.';
+    }
     const languageCode = this.setup.startLanguage.trim() || DEFAULT_LANGUAGE;
     const voiceName = this.setup.voiceName.trim() || DEFAULT_VOICE_NAME;
 
@@ -491,11 +495,9 @@ export class StoryLiveController {
             );
           }
 
-          if (!settled) {
-            settled = true;
-            window.clearTimeout(connectTimeout);
-            resolve();
-          }
+          settled = true;
+          window.clearTimeout(connectTimeout);
+          resolve();
           return;
         }
 
@@ -658,16 +660,14 @@ export class StoryLiveController {
       return;
     }
 
-    if (msg.type === 'inputTranscription' && msg.text) {
-      this.lastActivityMs = Date.now();
-      this.silenceNoticeSent = false;
-      this.appendTranscriptFragment('grandparent', msg.text);
-      return;
-    }
-
-    if (msg.type === 'outputTranscription' && msg.text) {
-      this.lastActivityMs = Date.now();
-      this.appendTranscriptFragment('interviewer', msg.text);
+    if (msg.type === 'inputTranscription' || msg.type === 'outputTranscription') {
+      const isInput = msg.type === 'inputTranscription';
+      if (msg.text) {
+        this.lastActivityMs = Date.now();
+        if (isInput) this.silenceNoticeSent = false;
+        this.appendTranscriptFragment(isInput ? 'grandparent' : 'interviewer', msg.text);
+      }
+      if (msg.finished) this.newTurn = true;
       return;
     }
 
@@ -787,7 +787,9 @@ export class StoryLiveController {
     if (speakerRole === 'interviewer') this.caption = current.text;
     if (this.privateRemainder) current.isPrivate = true;
     this.session = { ...this.session, transcript: turns };
-    if (!this.privateRemainder && speakerRole === 'grandparent' && requestsPrivacy(current.text)) {
+    const previous = turns[turns.length - 2];
+    const prefix = previous?.speakerRole === 'grandparent' ? previous.text.slice(-100) + ' ' : '';
+    if (!this.privateRemainder && speakerRole === 'grandparent' && requestsPrivacy(prefix + current.text)) {
       this.privateRemainder = true;
       this.session = forBook(this.session);
     }
@@ -978,6 +980,7 @@ export class StoryLiveController {
     this.micStream?.getTracks().forEach(track => track.stop());
     const recordingStopped = this.stopRecorder();
     if (this.manualStop && this.ws?.readyState === WebSocket.OPEN) {
+      this.newTurn = true;
       this.sendWs({ type: 'audioEnd' });
       await new Promise(resolve => window.setTimeout(resolve, 900));
     }

@@ -18,6 +18,7 @@ import {
 import type {
   FunctionDeclaration,
   LiveServerMessage,
+  LiveConnectConfig,
   Session,
 } from '@google/genai';
 
@@ -329,7 +330,7 @@ async function startServer(): Promise<void> {
 
         isConnecting = true;
         try {
-          const config: Record<string, unknown> = {
+          const config: LiveConnectConfig = {
             responseModalities: [Modality.AUDIO],
             systemInstruction,
             inputAudioTranscription: {},
@@ -406,24 +407,26 @@ async function startServer(): Promise<void> {
                   safeSend(clientWs, { type: 'interrupted' });
                 }
 
-                for (const part of content.modelTurn?.parts ?? []) {
+                for (const part of content.interrupted ? [] : content.modelTurn?.parts ?? []) {
                   const data = part.inlineData?.data;
                   if (data) {
                     safeSend(clientWs, { type: 'audio', data });
                   }
                 }
 
-                if (content.inputTranscription?.text) {
+                if (content.inputTranscription) {
                   safeSend(clientWs, {
                     type: 'inputTranscription',
                     text: content.inputTranscription.text,
+                    finished: content.inputTranscription.finished,
                   });
                 }
 
-                if (content.outputTranscription?.text) {
+                if (!content.interrupted && content.outputTranscription) {
                   safeSend(clientWs, {
                     type: 'outputTranscription',
                     text: content.outputTranscription.text,
+                    finished: content.outputTranscription.finished,
                   });
                 }
 
@@ -442,7 +445,7 @@ async function startServer(): Promise<void> {
                   safeSend(clientWs, {
                     type: 'closed',
                     code: event?.code ?? 1000,
-                    reason: event?.reason || '',
+                    reason: 'Upstream voice session ended.',
                   });
                 }
                 liveSession = null;
@@ -514,7 +517,7 @@ async function startServer(): Promise<void> {
           } catch (err2) {
             safeSend(clientWs, {
               type: 'error',
-              message: extractApiErrorMessage(err2 || err),
+              message: 'Voice service unavailable.',
             });
           }
         }
@@ -543,7 +546,7 @@ async function startServer(): Promise<void> {
             liveSession.sendToolResponse({ functionResponses });
           }
         } catch (err) {
-          safeSend(clientWs, { type: 'error', message: extractApiErrorMessage(err) });
+          safeSend(clientWs, { type: 'error', message: 'Voice service unavailable.' });
         }
         return;
       }
