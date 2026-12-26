@@ -29,11 +29,11 @@ export function BookBlock({ sessions, newestId, className }: BookBlockProps) {
   const natural = told.map((s) => Math.min(26, Math.max(9, (s.durationSeconds / 60) * 0.9)));
   const total = natural.reduce((a, b) => a + b, 0);
   const scale = total > MAX_BLOCK ? MAX_BLOCK / total : 1;
-  const block = Math.max(14, total * scale);
+  const block = 27 + total * scale;
   const height = block + BOARD * 2;
   const foldX = WIDTH - SPINE - 3;
 
-  let y = height - BOARD;
+  let y = height - BOARD - 13;
   const sections = told.map((s, i) => {
     const h = natural[i] * scale;
     y -= h;
@@ -42,7 +42,7 @@ export function BookBlock({ sessions, newestId, className }: BookBlockProps) {
 
   return (
     <svg
-      viewBox={`0 0 ${WIDTH} ${height}`}
+      viewBox={`0 0 ${WIDTH} ${height + 20}`}
       className={className}
       aria-hidden="true"
       focusable="false"
@@ -50,9 +50,14 @@ export function BookBlock({ sessions, newestId, className }: BookBlockProps) {
       <clipPath id="between-boards">
         <rect x="0" y={BOARD} width={WIDTH - SPINE} height={block} />
       </clipPath>
+      <rect x={LEFT} y={BOARD} width={WIDTH - SPINE - LEFT} height={block}
+        fill="var(--leaf)" stroke="var(--leaf-line)" />
+      {[5, 9, block - 5, block - 9].map(y => (
+        <path key={y} d={`M${LEFT} ${BOARD + y}h290`} stroke="var(--leaf-line)" strokeWidth=".8" />
+      ))}
       <g clipPath="url(#between-boards)">
         {sections.map(({ id, y: top, h }) => {
-          const r = h / 2;
+          const r = Math.max(.7, h / 2);
           const leaves = Math.max(1, Math.floor(h / 5));
           return (
             <g key={id} className={id === newestId ? 'sew-in' : undefined}>
@@ -82,8 +87,9 @@ export function BookBlock({ sessions, newestId, className }: BookBlockProps) {
       {/* Boards and spine in one piece of cloth */}
       <path
         d={`M4 0 H${WIDTH - 10} Q${WIDTH} 0 ${WIDTH} 10 V${height - 10} Q${WIDTH} ${height} ${WIDTH - 10} ${height} H4 Q0 ${height} 0 ${height - 4} V${height - BOARD} H${WIDTH - SPINE} V${BOARD} H0 V4 Q0 0 4 0 Z`}
-        fill="var(--thread)"
+        fill="var(--cloth)"
       />
+      <path d={`M52 ${height - BOARD - 13}v40l12 -9 12 9v-40Z`} fill="var(--sun)" />
     </svg>
   );
 }

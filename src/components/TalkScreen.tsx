@@ -198,7 +198,7 @@ export function TalkScreen({
           </div>
           <button type="button" onClick={handleStart} disabled={connecting} className="start-talk">
             {!connecting && <Microphone />}
-            {connecting ? 'רגע, מתחברים' : stopped ? 'לנסות שוב' : ended ? 'להתחיל שיחה נוספת' : 'להתחיל לדבר'}
+            {connecting ? 'רגע, מתחברים' : stopped ? 'לנסות שוב' : ended ? 'לשיחה נוספת' : 'להתחיל לדבר'}
           </button>
           {!micAllowed && !stopped && !ended && (
             <p className="text-talk text-ink-soft">

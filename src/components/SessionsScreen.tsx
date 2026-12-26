@@ -1,6 +1,8 @@
+import { BookDownload } from './BookDownload';
+import { forBook } from '../live/privacy';
+import { Orchard } from './Album';
 import { useEffect, useRef, useState } from 'react';
 import {
-  buildAllSessionsMarkdown,
   buildSingleSessionMarkdown,
   cleanTranscriptText,
   sanitizeFilenamePart,
@@ -47,90 +49,52 @@ export function SessionsScreen({
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [audioMessage, setAudioMessage] = useState<Record<string, string>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const audioUrlRef = useRef<string | null>(null);
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const request = useRef(0);
+  const sortedSessions = sessions.slice().sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  const numberFor = (id: string) => sessions.length - sortedSessions.findIndex(s => s.id === id);
 
-  // Number sessions chronologically so Session 1 is always the oldest
-  const chronologicalIds = sessions
-    .slice()
-    .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
-    .map((s) => s.id);
-  const sessionNumberMap = new Map<string, number>();
-  chronologicalIds.forEach((id, idx) => sessionNumberMap.set(id, idx + 1));
+  useEffect(() => () => {
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+  }, [audioUrl]);
 
-  // Display newest first
-  const sortedSessions = sessions
-    .slice()
-    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  useEffect(() => () => { request.current++; }, []);
 
   const stopAudio = () => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current = null;
-    }
-    if (audioUrlRef.current) {
-      URL.revokeObjectURL(audioUrlRef.current);
-      audioUrlRef.current = null;
-    }
+    request.current++;
+    setAudioUrl(null);
     setPlayingId(null);
   };
 
-  useEffect(() => {
-    return () => stopAudio();
-  }, []);
-
-  const handlePlayToggle = async (session: StorySession) => {
-    if (playingId === session.id) {
-      stopAudio();
-      return;
-    }
-
-    stopAudio();
-    try {
-      const blob = await getRecording(session);
-      if (!blob || blob.size === 0) {
-        setAudioMessage((prev) => ({
-          ...prev,
-          [session.id]: 'אין הקלטה של השיחה הזאת.',
-        }));
-        return;
-      }
-
-      setAudioMessage((prev) => ({ ...prev, [session.id]: '' }));
-      const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
-      audioUrlRef.current = url;
-      audioRef.current = audio;
-
-      audio.onended = () => stopAudio();
-      audio.onerror = () => {
-        setAudioMessage((prev) => ({
-          ...prev,
-          [session.id]: 'הדפדפן הזה לא יודע לנגן את ההקלטה. אפשר להוריד אותה ולפתוח במכשיר אחר.',
-        }));
-        stopAudio();
-      };
-
-      await audio.play();
-      setPlayingId(session.id);
-    } catch (err) {
-      console.error('Failed to play session audio:', err);
-      setAudioMessage((prev) => ({
-        ...prev,
-        [session.id]: 'ההקלטה לא נטענה. כדאי לבדוק את החיבור לאינטרנט ולנסות שוב.',
-      }));
-    }
+  const reportError = (id: string, message: string) => {
+    setAudioMessage(prev => ({ ...prev, [id]: message }));
   };
 
-  const handleDownloadAll = () => {
-    const preferred = sanitizeFilenamePart(setup.preferredName || setup.fullName || 'stories');
-    const filename = `stories-${preferred}.md`;
-    const md = buildAllSessionsMarkdown(sessions, setup);
-    triggerTextDownload(filename, md);
+  const handlePlayToggle = async (session: StorySession) => {
+    stopAudio();
+    if (playingId === session.id) return;
+
+    const current = request.current;
+    setPlayingId(session.id);
+    reportError(session.id, '');
+    try {
+      const blob = await getRecording(session);
+      if (current !== request.current) return;
+      if (blob?.size) {
+        setAudioUrl(URL.createObjectURL(blob));
+      } else {
+        stopAudio();
+        reportError(session.id, 'אין הקלטה של השיחה הזאת.');
+      }
+    } catch {
+      if (current !== request.current) return;
+      stopAudio();
+      reportError(session.id, 'ההקלטה לא נטענה. כדאי לבדוק את החיבור לאינטרנט ולנסות שוב.');
+    }
   };
 
   const handleDownloadSingle = (session: StorySession) => {
-    const n = sessionNumberMap.get(session.id) || 1;
+    const n = numberFor(session.id);
     const preferred = sanitizeFilenamePart(
       session.grandparentPreferredName || setup.preferredName || 'story'
     );
@@ -149,7 +113,7 @@ export function SessionsScreen({
         }));
         return;
       }
-      const n = sessionNumberMap.get(session.id) || 1;
+      const n = numberFor(session.id);
       const preferred = sanitizeFilenamePart(
         session.grandparentPreferredName || setup.preferredName || 'story'
       );
@@ -164,36 +128,26 @@ export function SessionsScreen({
   };
 
   return (
-    <main className="mx-auto max-w-5xl px-5 pt-10 pb-20">
-      <div className="grid items-end gap-x-12 gap-y-6 pb-10 sm:grid-cols-[1fr_16rem]">
+    <main tabIndex={-1} className="album-width pt-12 pb-20">
+      <div className="grid items-center gap-x-12 gap-y-6 pb-10 md:grid-cols-[1fr_30%]">
         <div className="space-y-4">
-          <h1 className="text-4xl font-bold">שיחות קודמות</h1>
+          <h1 className="album-heading">השיחות שלנו</h1>
           {sortedSessions.length > 0 ? (
-            <>
-              <p className="max-w-[56ch] text-ink-soft">
-                הקובץ לספר כולל את כל השיחות, בלי החלקים שביקשו לא לכתוב.
-              </p>
-              <button
-                type="button"
-                onClick={handleDownloadAll}
-                className="min-h-13 rounded-xl bg-cloth px-6 font-bold text-on-cloth hover:bg-cloth-deep"
-              >
-                להוריד את הקובץ לספר
-              </button>
-            </>
+            <BookDownload setup={setup} sessions={sessions} />
           ) : (
             <p className="max-w-[56ch] text-ink-soft">
               עוד אין שיחות. אחרי השיחה הראשונה יופיעו כאן ההקלטה, הסיכום והמילים שנאמרו.
             </p>
           )}
         </div>
-        <BookBlock sessions={sessions} className="w-full max-w-64" />
+        {sessions.length ? <BookBlock sessions={sessions} className="w-full max-w-72" /> : <Orchard />}
       </div>
 
       {sortedSessions.map((session) => {
-        const sessionNumber = sessionNumberMap.get(session.id) || 1;
+        const sessionNumber = numberFor(session.id);
         const isPlaying = playingId === session.id;
-        const privateCount = session.transcript.filter((t) => t.isPrivate).length;
+        const book = forBook(session);
+        const privateCount = book.transcript.filter((t) => t.isPrivate).length;
         const speakerName =
           session.grandparentPreferredName || setup.preferredName || 'סבא או סבתא';
         const canSummarize =
@@ -206,13 +160,24 @@ export function SessionsScreen({
             className="grid gap-x-12 gap-y-6 border-t border-rule py-10 lg:grid-cols-[15rem_1fr]"
           >
             <div className="space-y-1">
-              <h2 className="text-2xl font-bold">שיחה {sessionNumber}</h2>
+              <h2 className="font-cover text-4xl text-cloth">שיחה {sessionNumber}</h2>
               <p className="text-base text-ink-soft">
                 {DATE_FORMAT.format(new Date(session.startedAt))}
               </p>
               <p className="text-base text-ink-soft">
-                בשעה {session.startTimeLabel}, {formatDuration(session.durationSeconds)}
+                בשעה <bdi>{session.startTimeLabel}</bdi>, {formatDuration(session.durationSeconds)}
               </p>
+              {privateCount > 0 && (
+                <p className="mt-3 text-base font-semibold text-[var(--rust)]">
+                  חלק מהשיחה פרטי. ההקלטה כוללת גם אותו.
+                </p>
+              )}
+              {session.errors.some(e => e.context === 'indexeddb' || e.context === 'recorder') && (
+                <p className="text-base font-semibold text-alert">ייתכן שחלק מההקלטה חסר.</p>
+              )}
+              {session.errors.some(e => e.context?.startsWith('live-')) && (
+                <p className="text-base font-semibold text-alert">החיבור נקטע בשיחה. כדאי להשוות את התמליל להקלטה.</p>
+              )}
               {session.status === 'in_progress' && (
                 <p className="text-base font-semibold text-alert">השיחה נקטעה באמצע</p>
               )}
@@ -220,7 +185,7 @@ export function SessionsScreen({
 
             <div className="max-w-[65ch] space-y-6">
               <div className="space-y-2">
-                <p className="text-xl leading-relaxed">
+                <p dir="auto" className="text-xl leading-relaxed whitespace-pre-line">
                   {session.summaryStatus === 'loading'
                     ? 'מכינים סיכום קצר.'
                     : session.summary.trim()
@@ -271,9 +236,18 @@ export function SessionsScreen({
                   onClick={() => void handlePlayToggle(session)}
                   className="min-h-13 rounded-xl border-2 border-cloth px-6 font-bold text-cloth hover:bg-page-tint"
                 >
-                  {isPlaying ? 'לעצור את ההקלטה' : 'לשמוע את ההקלטה'}
+                  {isPlaying ? 'לסגור את הנגן' : 'לשמוע את ההקלטה'}
                 </button>
               </div>
+
+              {isPlaying && (audioUrl ? (
+                <audio controls autoPlay className="w-full" src={audioUrl}
+                  aria-label={`הקלטה של שיחה ${sessionNumber}`}
+                  onError={() => {
+                    reportError(session.id, 'לא הצלחנו לנגן כאן. אפשר להוריד את ההקלטה ולפתוח במכשיר אחר.');
+                    stopAudio();
+                  }} />
+              ) : <p role="status">טוענים את ההקלטה…</p>)}
 
               {audioMessage[session.id] && (
                 <p role="status" className="font-semibold text-alert">
@@ -290,10 +264,10 @@ export function SessionsScreen({
                   <div className="space-y-5 pt-4">
                     {privateCount > 0 && (
                       <p className="text-base text-ink-soft">
-                        החלקים על הרקע הצבעוני פרטיים. הם לא נכנסים לקובץ לספר, אבל נשמעים בהקלטה.
+                        הקטע שביקשו להשמיט והמשך השיחה מסומנים כפרטיים. ההקלטה נשארת מלאה. כדי לחזור לספר מתחילים שיחה חדשה.
                       </p>
                     )}
-                    {session.transcript.map((turn) => {
+                    {book.transcript.map((turn) => {
                       const interviewer = turn.speakerRole === 'interviewer';
                       return (
                         <div
@@ -302,9 +276,9 @@ export function SessionsScreen({
                         >
                           <p className="text-base font-semibold text-ink-soft">
                             {interviewer ? 'המראיין' : speakerName}
-                            {turn.isPrivate ? ' (פרטי)' : ''}
+                            {turn.isPrivate ? ' (פרטי)' : ''} · <bdi>{turn.time}</bdi>
                           </p>
-                          <p className={interviewer ? 'text-ink-soft' : undefined}>
+                          <p dir="auto" className={interviewer ? 'text-ink-soft' : undefined}>
                             {cleanTranscriptText(turn.text)}
                           </p>
                         </div>

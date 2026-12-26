@@ -80,11 +80,12 @@ function formatSessionSection(
   const conversationStr = formatTurnBlocks(session.transcript, preferredName);
 
   return [
-    `## שיחה ${sessionNumber} - ${session.dateLabel} ${session.startTimeLabel} (${minutes} דקות)`,
+    `## שיחה ${sessionNumber} - ${session.dateLabel} ${session.startTimeLabel} (${minutes === 1 ? 'דקה אחת' : `${minutes} דקות`})`,
     `נושאים: ${topicsStr}`,
     `שאלות פתוחות למשפחה: ${gapsStr}`,
     `סיכום אוטומטי לבדיקה: ${summaryStr}`,
-    ...(session.status === 'in_progress' ? ['תיעוד חלקי בלבד'] : []),
+    ...(session.status === 'in_progress' || session.errors.some(e => e.context?.startsWith('live-'))
+      ? ['ייתכנו פערים בתמליל. יש לבדוק מול ההקלטה.'] : []),
     '### תמליל',
     conversationStr || '(אין תמליל)',
   ].join('\n\n');
